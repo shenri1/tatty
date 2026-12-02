@@ -66,3 +66,8 @@ enum {
   MOD_CTRL = SDL_KMOD_CTRL,
   MOD_SHIFT = SDL_KMOD_SHIFT,
 };
+
+#include <ft2build.h>
+#include FT_FREETYPE_H
+
+enum { FONT_RENDER = FT_LOAD_RENDER };
