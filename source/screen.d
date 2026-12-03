@@ -96,7 +96,7 @@ struct Screen {
     }
 
     void apply(const Action a) pure @safe {
-        final switch (a.kind) 
+        final switch (a.kind) {
             case Kind.none:    break;
             case Kind.print:   put(a.ch); break;
             case Kind.control: control(a.ch); break;

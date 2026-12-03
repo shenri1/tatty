@@ -2,14 +2,14 @@ module pty;
 
 import cdeps;
 
-struct Pty{
+struct Pty {
     private int fd = -1;
     private int pid = -1;
     private const(ubyte)[] pending;   // bytes that did not fit in a write yet
 
     /// Creates the terminal pair and runs the user's shell in the child.
-    bool spawn(int cols, int rows){
-    
+    bool spawn(int cols, int rows) {
+
         // Set before the fork: the child inherits these variables.
         setenv("TERM", "xterm-256color", 1);
         setenv("COLORTERM", "truecolor", 1);
@@ -28,7 +28,7 @@ struct Pty{
             return false;
 
         if (pid == 0){  // we are in the child process
-        
+
             tatty_reset_signals();
             execlp(shell, shell, cast(char*) null);
             _exit(127); // only reached if exec fails
@@ -42,22 +42,20 @@ struct Pty{
 
     int handle() const pure nothrow @safe @nogc{
         return fd;
-    } 
+    }
 
     bool hasPending() const pure nothrow @safe @nogc{
         return pending.length > 0;
     }
 
     void send(const(char)[] data){
-    
+
         pending ~= cast(const(ubyte)[]) data;
         flush();
     }
 
-    void flush(){
-    
+    void flush() {
         while (pending.length > 0){
-        
             const n = write(fd, pending.ptr, pending.length);
             if (n <= 0)
                 break;
@@ -66,7 +64,7 @@ struct Pty{
     }
 
     /// Tells the kernel the new size (the program receives SIGWINCH).
-    void resize(int cols, int rows){
+    void resize(int cols, int rows, int widthPx, int heightPx){
         winsize size;
         size.ws_col = cast(ushort) cols;
         size.ws_row = cast(ushort) rows;

@@ -7,7 +7,9 @@ import keyboard : encodeKey;
 import parser : Parser;
 import pty : Pty;
 import renderer : Renderer;
+import reader : ShellReader;
 import screen : Screen;
+import std.algorithm : min;
 import std.stdio : stderr;
 import std.string : fromStringz;
 
@@ -23,6 +25,10 @@ int main() {
     if (!SDL_Init(SDL_INIT_VIDEO))
         return fail("SDL_Init");
     scope (exit) SDL_Quit();
+
+    const wakeEvent = SDL_RegisterEvents(1);
+    if (wakeEvent == 0)
+        return fail("SDL_RegisterEvents");
 
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
@@ -80,29 +86,48 @@ int main() {
     }
     scope (exit) shell.hangUp();
 
+    auto reader = new ShellReader(shell.handle, wakeEvent);
+
     SDL_StartTextInput(window);
 
-    ubyte[4096] buffer;
+    ubyte[] incoming;
+    size_t parsed;
     bool running = true;
     bool redraw = true;
-    bool busy = false;        // the shell is still sending data
+    bool visible = true;
     ulong lastDraw = 0;       // in milliseconds
 
     while (running) {
-        // 1. Window and keyboard events.
+        if (parsed == incoming.length) {
+            incoming.length = 0;
+            parsed = 0;
+            if (reader.take(incoming))
+                break;
+        }
+
+        const behind = parsed < incoming.length;
         SDL_Event event;
-        if (SDL_WaitEventTimeout(&event, busy ? 0 : 10)){
-        
+        bool got;
+
+        if (behind)
+            got = SDL_WaitEventTimeout(&event, 0);
+        else if (shell.hasPending)
+            got = SDL_WaitEventTimeout(&event, 10);
+        else
+            got = SDL_WaitEvent(&event);
+
+        if (got){
             do {
+                if(event.type == wakeEvent)
+                    continue;
+
                 switch (event.type){
-                
                 case SDL_EVENT_QUIT:
                     running = false;
                     break;
 
                 case SDL_EVENT_KEY_DOWN:
-                    shell.send(encodeKey(event.key.key, event.key.mod,
-                                         screen.appCursor));
+                    shell.send(encodeKey(event.key.key, event.key.mod, screen.appCursor));
                     break;
 
                 case SDL_EVENT_TEXT_INPUT:
@@ -111,6 +136,19 @@ int main() {
                     break;
 
                 case SDL_EVENT_WINDOW_EXPOSED:
+                    visible = true;
+                    redraw = true;
+                    break;
+
+                case SDL_EVENT_WINDOW_OCCLUDED:
+                case SDL_EVENT_WINDOW_HIDDEN:
+                case SDL_EVENT_WINDOW_MINIMIZED:
+                    visible = false;
+                    break;
+
+                case SDL_EVENT_WINDOW_SHOWN:
+                case SDL_EVENT_WINDOW_RESTORED:
+                    visible = true;
                     redraw = true;
                     break;
 
@@ -122,8 +160,9 @@ int main() {
                     Renderer.grid(widthPx, heightPx, font, cols, rows);
                     if (cols != screen.cols || rows != screen.rows) {
                         screen.resize(cols, rows);
-                        shell.resize(cols, rows);
+                        shell.resize(cols, rows, widthPx, heightPx);
                     }
+                    visible =  true;
                     redraw = true;
                     break;
 
@@ -134,42 +173,26 @@ int main() {
             while (SDL_PollEvent(&event));
         }
 
-        // 2. Shell output: bytes → parser → screen.
-        //    Read for at most 10 ms so the window keeps responding
-        //    even when the output never stops.
-        const deadline = SDL_GetTicks() + 10;
-        busy = false;
-        while (running) {
-            const n = shell.receive(buffer[]);
-            if (n < 0)
-                running = false;
-            else if (n == 0) {
-                if (!shell.waitInput(1))
-                    break;                   // the shell is quiet
-            }
-            else {
-                foreach (b; buffer[0 .. n])
-                    screen.apply(parser.feed(b));
-                redraw = true;
-            }
-
-            if (SDL_GetTicks() >= deadline) {
-                busy = true;
+        const deadline = SDL_GetTicks() + 8;
+        while (parsed < incoming.length) {
+            const end = min(parsed + 16 * 1024, incoming.length);
+            foreach (b; incoming[parsed .. end])
+                screen.apply(parser.feed(b));
+            parsed = end;
+            redraw = true;
+            if (SDL_GetTicks() >= deadline)
                 break;
-            }
         }
 
-        // 3. Answers to questions asked by programs.
         if (screen.response.length > 0) {
             shell.send(screen.response);
             screen.response = null;
         }
         shell.flush();
 
-        // 4. Draw only when something changed and, during a flood of
-        //    output, at most every 16 ms (about 60 frames per second).
         const now = SDL_GetTicks();
-        if (redraw && running && (!busy || now - lastDraw >= 16)) {
+        const stillBehind = parsed < incoming.length;
+        if (redraw && running && (!stillBehind || now - lastDraw >= 16)) {
             renderer.draw(screen, font, widthPx, heightPx);
             SDL_GL_SwapWindow(window);
             redraw = false;
