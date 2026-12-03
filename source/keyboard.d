@@ -5,8 +5,7 @@ import cdeps;
 /// Handles special keys and combinations with Ctrl or left Alt.
 /// Returns an empty string for everything else: plain text arrives
 /// through SDL's text input event.
-string encodeKey(uint key, uint mods, bool appCursor) pure nothrow @safe
-{
+string encodeKey(uint key, uint mods, bool appCursor) pure nothrow @safe {
     const ctrl = (mods & MOD_CTRL) != 0;
     const alt = (mods & SDL_KMOD_LALT) != 0;     // AltGr stays free
     const shift = (mods & MOD_SHIFT) != 0;
@@ -14,8 +13,7 @@ string encodeKey(uint key, uint mods, bool appCursor) pure nothrow @safe
     // Some programs ask for the arrow keys to use another prefix.
     const arrow = appCursor ? "\x1bO" : "\x1b[";
 
-    switch (key)
-    {
+    switch (key) {
         case SDLK_RETURN:
         case SDLK_KP_ENTER:  return alt ? "\x1b\r" : "\r";
         case SDLK_BACKSPACE: return ctrl ? "\x08" : alt ? "\x1b\x7f" : "\x7f";
@@ -36,16 +34,14 @@ string encodeKey(uint key, uint mods, bool appCursor) pure nothrow @safe
 
     const letter = key >= 'a' && key <= 'z';
 
-    if (ctrl)
-    {
+    if (ctrl) {
         // Ctrl+A becomes byte 1, Ctrl+B byte 2, ... Ctrl+Z byte 26.
         if (letter)
             return "" ~ cast(char)(key - 'a' + 1);
         if (key == ' ')
             return "\0";
     }
-    else if (alt && key > ' ' && key < 127)
-    {
+    else if (alt && key > ' ' && key < 127) {
         // Alt+x is sent as ESC followed by x.
         const c = letter && shift ? key - 'a' + 'A' : key;
         return "\x1b" ~ cast(char) c;
@@ -53,8 +49,7 @@ string encodeKey(uint key, uint mods, bool appCursor) pure nothrow @safe
     return "";
 }
 
-unittest
-{
+unittest {
     assert(encodeKey(SDLK_RETURN, 0, false) == "\r");
     assert(encodeKey(SDLK_UP, 0, false) == "\x1b[A");
     assert(encodeKey(SDLK_UP, 0, true) == "\x1bOA");

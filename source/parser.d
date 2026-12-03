@@ -4,8 +4,7 @@ module parser;
 enum Kind { none, print, control, esc, csi }
 
 /// What the parser understood.
-struct Action
-{
+struct Action {
     Kind kind;
     dchar ch = 0;            // character, control byte or final byte
     char prefix = 0;         // '?', '>', '=' or '<' in CSI sequences
@@ -14,8 +13,7 @@ struct Action
     int count = 0;
 
     /// Parameter i; if missing or zero, returns the fallback.
-    int param(int i, int fallback) const pure nothrow @safe @nogc
-    {
+    int param(int i, int fallback) const pure nothrow @safe @nogc {
         return i < count && params[i] > 0 ? params[i] : fallback;
     }
 }
@@ -23,32 +21,27 @@ struct Action
 private enum State { ground, escape, intermediate, csi, str }
 
 /// State machine: receives one byte at a time.
-struct Parser
-{
+struct Parser {
     private State state;
     private Action current;
     private bool discard;     // a sequence we do not know how to handle
     private dchar partial;    // UTF-8 character being assembled
     private int remaining;    // how many bytes it still needs
 
-    Action feed(ubyte b) pure nothrow @safe @nogc
-    {
+    Action feed(ubyte b) pure nothrow @safe @nogc {
         // Control bytes are valid in almost every state.
-        if (b < 0x20 && state != State.str)
-        {
+        if (b < 0x20 && state != State.str) {
             remaining = 0;
             if (b == 0x1B)                       // ESC: starts a sequence
                 return startEscape();
-            if (b == 0x18 || b == 0x1A)          // CAN and SUB: cancel it
-            {
+            if (b == 0x18 || b == 0x1A) {          // CAN and SUB: cancel it
                 state = State.ground;
                 return Action.init;
             }
             return Action(Kind.control, b);
         }
 
-        final switch (state)
-        {
+        final switch (state) {
             case State.ground:       return onGround(b);
             case State.escape:       return onEscape(b);
             case State.intermediate: return onIntermediate(b);
@@ -57,20 +50,16 @@ struct Parser
         }
     }
 
-    private Action startEscape() pure nothrow @safe @nogc
-    {
+    private Action startEscape() pure nothrow @safe @nogc {
         state = State.escape;
         current = Action.init;
         discard = false;
         return Action.init;
     }
 
-    private Action onGround(ubyte b) pure nothrow @safe @nogc
-    {
-        if (remaining > 0)
-        {
-            if ((b & 0xC0) == 0x80)              // continuation byte
-            {
+    private Action onGround(ubyte b) pure nothrow @safe @nogc {
+        if (remaining > 0) {
+            if ((b & 0xC0) == 0x80) {
                 partial = (partial << 6) | (b & 0x3F);
                 if (--remaining > 0)
                     return Action.init;
@@ -96,18 +85,14 @@ struct Parser
         return Action.init;
     }
 
-    private Action onEscape(ubyte b) pure nothrow @safe @nogc
-    {
-        if (b == '[')
-        {
+    private Action onEscape(ubyte b) pure nothrow @safe @nogc {
+        if (b == '[') {
             state = State.csi;
         }
-        else if (b == ']' || b == 'P' || b == '_' || b == '^' || b == 'X')
-        {
+        else if (b == ']' || b == 'P' || b == '_' || b == '^' || b == 'X') {
             state = State.str;                   // OSC, DCS and relatives
         }
-        else if (b >= 0x20 && b <= 0x2F)
-        {
+        else if (b >= 0x20 && b <= 0x2F) {
             current.intermediate = b;
             state = State.intermediate;
         }
@@ -116,17 +101,14 @@ struct Parser
         return Action.init;
     }
 
-    private Action onIntermediate(ubyte b) pure nothrow @safe @nogc
-    {
+    private Action onIntermediate(ubyte b) pure nothrow @safe @nogc {
         if (b >= 0x20 && b <= 0x2F)
             return Action.init;
         return finish(Kind.esc, b);
     }
 
-    private Action onCsi(ubyte b) pure nothrow @safe @nogc
-    {
-        if (b >= '0' && b <= '9')
-        {
+    private Action onCsi(ubyte b) pure nothrow @safe @nogc {
+        if (b >= '0' && b <= '9') {
             if (current.count == 0)
                 current.count = 1;
             int* p = &current.params[current.count - 1];
@@ -134,8 +116,7 @@ struct Parser
             if (*p > 65_535)
                 *p = 65_535;
         }
-        else if (b == ';')
-        {
+        else if (b == ';') {
             if (current.count == 0)
                 current.count = 1;
             if (current.count < current.params.length)
@@ -157,8 +138,7 @@ struct Parser
     }
 
     // For now we swallow the text (window title etc.) up to BEL or ESC \.
-    private Action onString(ubyte b) pure nothrow @safe @nogc
-    {
+    private Action onString(ubyte b) pure nothrow @safe @nogc {
         if (b == 0x1B)
             return startEscape();
         if (b == 0x07 || b == 0x18 || b == 0x1A)
@@ -166,8 +146,7 @@ struct Parser
         return Action.init;
     }
 
-    private Action finish(Kind kind, ubyte b) pure nothrow @safe @nogc
-    {
+    private Action finish(Kind kind, ubyte b) pure nothrow @safe @nogc {
         state = State.ground;
         if (discard)
             return Action.init;
@@ -179,15 +158,12 @@ struct Parser
 
 // ---------------- tests ----------------
 
-version (unittest)
-{
+version (unittest) {
     /// Feeds the whole string and keeps only the meaningful actions.
-    private Action[] parse(string bytes) pure nothrow @safe
-    {
+    private Action[] parse(string bytes) pure nothrow @safe {
         Parser p;
         Action[] actions;
-        foreach (char c; bytes)
-        {
+        foreach (char c; bytes) {
             const a = p.feed(c);
             if (a.kind != Kind.none)
                 actions ~= a;
@@ -196,8 +172,7 @@ version (unittest)
     }
 }
 
-unittest // text, accents and controls
-{
+unittest {
     const a = parse("ç€\n");
     assert(a.length == 3);
     assert(a[0].ch == 'ç');
@@ -205,22 +180,19 @@ unittest // text, accents and controls
     assert(a[2].kind == Kind.control && a[2].ch == '\n');
 }
 
-unittest // CSI sequence with parameters
-{
+unittest {
     const a = parse("\x1b[12;40H");
     assert(a.length == 1);
     assert(a[0].kind == Kind.csi && a[0].ch == 'H');
     assert(a[0].param(0, 1) == 12 && a[0].param(1, 1) == 40);
 }
 
-unittest // private prefix
-{
+unittest {
     const a = parse("\x1b[?25l");
     assert(a[0].prefix == '?' && a[0].params[0] == 25 && a[0].ch == 'l');
 }
 
-unittest // the window title does not show up on screen
-{
+unittest {
     const a = parse("\x1b]0;title\x07A\x1b]0;other\x1b\\B");
     assert(a.length == 3);
     assert(a[0].ch == 'A');
@@ -228,8 +200,7 @@ unittest // the window title does not show up on screen
     assert(a[2].ch == 'B');
 }
 
-unittest // random garbage must not crash the parser
-{
+unittest {
     Parser p;
     uint seed = 1;
     foreach (i; 0 .. 100_000)

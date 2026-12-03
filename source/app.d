@@ -13,14 +13,12 @@ import std.string : fromStringz;
 
 enum fontSize = 16;   // in pixels, at 100% display scale
 
-int fail(string where)
-{
+int fail(string where) {
     stderr.writeln(where, ": ", SDL_GetError().fromStringz);
     return 1;
 }
 
-int main()
-{
+int main() {
     SDL_SetHint("SDL_VIDEO_DRIVER", "wayland,x11");
     if (!SDL_Init(SDL_INIT_VIDEO))
         return fail("SDL_Init");
@@ -52,8 +50,7 @@ int main()
     float scale = 0;
     int widthPx, heightPx;
 
-    bool loadFont()
-    {
+    bool loadFont() {
         float current = SDL_GetWindowDisplayScale(window);
         if (current <= 0)
             current = 1;
@@ -65,8 +62,7 @@ int main()
         return font.load(cast(int)(fontSize * scale + 0.5f));
     }
 
-    if (!loadFont())
-    {
+    if (!loadFont()) {
         stderr.writeln("could not open a monospace font");
         return 1;
     }
@@ -78,8 +74,7 @@ int main()
     auto screen = Screen(cols, rows);
     Parser parser;
     Pty shell;
-    if (!shell.spawn(cols, rows))
-    {
+    if (!shell.spawn(cols, rows)) {
         stderr.writeln("could not create the pseudo-terminal");
         return 1;
     }
@@ -93,16 +88,14 @@ int main()
     bool busy = false;        // the shell is still sending data
     ulong lastDraw = 0;       // in milliseconds
 
-    while (running)
-    {
+    while (running) {
         // 1. Window and keyboard events.
         SDL_Event event;
-        if (SDL_WaitEventTimeout(&event, busy ? 0 : 10))
-        {
-            do
-            {
-                switch (event.type)
-                {
+        if (SDL_WaitEventTimeout(&event, busy ? 0 : 10)){
+        
+            do {
+                switch (event.type){
+                
                 case SDL_EVENT_QUIT:
                     running = false;
                     break;
@@ -127,8 +120,7 @@ int main()
                         return fail("font");
                     SDL_GetWindowSizeInPixels(window, &widthPx, &heightPx);
                     Renderer.grid(widthPx, heightPx, font, cols, rows);
-                    if (cols != screen.cols || rows != screen.rows)
-                    {
+                    if (cols != screen.cols || rows != screen.rows) {
                         screen.resize(cols, rows);
                         shell.resize(cols, rows);
                     }
@@ -147,33 +139,28 @@ int main()
         //    even when the output never stops.
         const deadline = SDL_GetTicks() + 10;
         busy = false;
-        while (running)
-        {
+        while (running) {
             const n = shell.receive(buffer[]);
             if (n < 0)
                 running = false;
-            else if (n == 0)
-            {
+            else if (n == 0) {
                 if (!shell.waitInput(1))
                     break;                   // the shell is quiet
             }
-            else
-            {
+            else {
                 foreach (b; buffer[0 .. n])
                     screen.apply(parser.feed(b));
                 redraw = true;
             }
 
-            if (SDL_GetTicks() >= deadline)
-            {
+            if (SDL_GetTicks() >= deadline) {
                 busy = true;
                 break;
             }
         }
 
         // 3. Answers to questions asked by programs.
-        if (screen.response.length > 0)
-        {
+        if (screen.response.length > 0) {
             shell.send(screen.response);
             screen.response = null;
         }
@@ -182,8 +169,7 @@ int main()
         // 4. Draw only when something changed and, during a flood of
         //    output, at most every 16 ms (about 60 frames per second).
         const now = SDL_GetTicks();
-        if (redraw && running && (!busy || now - lastDraw >= 16))
-        {
+        if (redraw && running && (!busy || now - lastDraw >= 16)) {
             renderer.draw(screen, font, widthPx, heightPx);
             SDL_GL_SwapWindow(window);
             redraw = false;

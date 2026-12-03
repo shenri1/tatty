@@ -25,10 +25,8 @@ private enum string[] glFunctions = [
 static foreach (name; glFunctions)
     mixin("private __gshared PFN" ~ name.toUpper ~ "PROC " ~ name ~ ";");
 
-private bool loadFunctions()
-{
-    static foreach (name; glFunctions)
-    {
+private bool loadFunctions() {
+    static foreach (name; glFunctions) {
         mixin(name ~ " = cast(typeof(" ~ name ~ ")) SDL_GL_GetProcAddress(name.ptr);");
         if (mixin(name) is null)
             return false;
@@ -48,8 +46,7 @@ uniform vec2 window;
 out vec2 v_uv;
 out vec3 v_fg;
 out vec3 v_bg;
-void main()
-{
+void main() {
     gl_Position = vec4(position.x / window.x * 2.0 - 1.0,
                        1.0 - position.y / window.y * 2.0, 0.0, 1.0);
     v_uv = uv;
@@ -65,22 +62,19 @@ in vec3 v_fg;
 in vec3 v_bg;
 uniform sampler2D atlas;
 out vec4 color;
-void main()
-{
+void main() {
     color = vec4(mix(v_bg, v_fg, texture(atlas, v_uv).r), 1.0);
 }
 `;
 
-private struct Vertex
-{
+private struct Vertex {
     float[2] position;
     float[2] uv;
     float[3] fg;
     float[3] bg;
 }
 
-private float[3] toRgb(uint color) pure nothrow @safe @nogc
-{
+private float[3] toRgb(uint color) pure nothrow @safe @nogc {
     return [(color >> 16 & 255) / 255.0f,
             (color >> 8 & 255) / 255.0f,
             (color & 255) / 255.0f];
@@ -89,8 +83,7 @@ private float[3] toRgb(uint color) pure nothrow @safe @nogc
 private enum atlasSize = 2048;   // square texture holding every glyph
 private enum padding = 6;        // inner border of the window, in pixels
 
-struct Renderer
-{
+struct Renderer {
     private uint program, vao, vbo, atlas;
     private int windowUniform;
     private int[dchar] slots;    // where each character lives in the atlas
@@ -98,17 +91,14 @@ struct Renderer
     private Vertex[] vertices;
 
     /// How many columns and rows fit in a window.
-    static void grid(int widthPx, int heightPx, const ref Font f,
-                     out int cols, out int rows)
-    {
+    static void grid(int widthPx, int heightPx, const ref Font f, out int cols, out int rows) {
         cols = (widthPx - 2 * padding) / f.width;
         rows = (heightPx - 2 * padding) / f.height;
         if (cols < 1) cols = 1;
         if (rows < 1) rows = 1;
     }
 
-    bool setup()
-    {
+    bool setup() {
         if (!loadFunctions())
             return false;
 
@@ -151,13 +141,11 @@ struct Renderer
     }
 
     /// Call this when the font size changes.
-    void clearGlyphs()
-    {
+    void clearGlyphs() {
         slots = null;
     }
 
-    private uint compile(uint type, string source)
-    {
+    private uint compile(uint type, string source) {
         const shader = glCreateShader(type);
         const(char)* ptr = source.ptr;
         const length = cast(int) source.length;
@@ -176,16 +164,14 @@ struct Renderer
         return 0;
     }
 
-    private void attribute(uint index, int size, size_t offset)
-    {
+    private void attribute(uint index, int size, size_t offset) {
         glEnableVertexAttribArray(index);
         glVertexAttribPointer(index, size, GL_FLOAT, GL_FALSE,
                               Vertex.sizeof, cast(void*) offset);
     }
 
     /// Slot of the character in the atlas; rasterizes and uploads it the first time.
-    private int slotFor(dchar ch, ref Font f)
-    {
+    private int slotFor(dchar ch, ref Font f) {
         if (auto p = ch in slots)
             return *p;
 
@@ -205,8 +191,7 @@ struct Renderer
         return slot;
     }
 
-    void draw(const ref Screen s, ref Font f, int widthPx, int heightPx)
-    {
+    void draw(const ref Screen s, ref Font f, int widthPx, int heightPx) {
         // The two triangles of a rectangle, in coordinates from 0 to 1.
         static immutable int[2][6] corners =
             [[0, 0], [1, 0], [0, 1], [1, 0], [1, 1], [0, 1]];
@@ -216,14 +201,11 @@ struct Renderer
         const perRow = atlasSize / f.width;
         size_t v = 0;
 
-        foreach (y; 0 .. s.rows)
-        {
-            foreach (x; 0 .. s.cols)
-            {
+        foreach (y; 0 .. s.rows) {
+            foreach (x; 0 .. s.cols) {
                 const c = s.cell(x, y);
                 uint fg = c.fg, bg = c.bg;
-                if (s.cursorVisible && x == s.x && y == s.y)
-                {
+                if (s.cursorVisible && x == s.x && y == s.y) {
                     fg = c.bg;             // block cursor: swapped colors
                     bg = c.fg;
                 }
@@ -231,8 +213,7 @@ struct Renderer
                 const u = slot % perRow * f.width;
                 const w = slot / perRow * f.height;
 
-                foreach (corner; corners)
-                {
+                foreach (corner; corners) {
                     const dx = corner[0] * f.width;
                     const dy = corner[1] * f.height;
                     vertices[v++] = Vertex(

@@ -15,14 +15,12 @@ private immutable uint[16] palette = [
 ];
 
 /// Converts an index of the 256-color palette to 0xRRGGBB.
-uint color256(int n) pure nothrow @safe @nogc
-{
+uint color256(int n) pure nothrow @safe @nogc {
     if (n < 0 || n > 255)
         return defaultFg;
     if (n < 16)
         return palette[n];
-    if (n < 232)                                  // 6×6×6 cube
-    {
+    if (n < 232){                                  // 6×6×6 cube
         static uint level(int v) { return v == 0 ? 0 : 55 + v * 40; }
         const i = n - 16;
         return level(i / 36) << 16 | level(i / 6 % 6) << 8 | level(i % 6);
@@ -31,28 +29,24 @@ uint color256(int n) pure nothrow @safe @nogc
     return gray << 16 | gray << 8 | gray;
 }
 
-struct Cell
-{
+struct Cell {
     dchar ch = ' ';
     uint fg = defaultFg;
     uint bg = defaultBg;
 }
 
 /// The "pen": colors used for whatever is written next.
-private struct Pen
-{
+private struct Pen {
     uint fg = defaultFg;
     uint bg = defaultBg;
     bool inverse;
 }
 
-private int clampTo(int v, int lo, int hi) pure nothrow @safe @nogc
-{
+private int clampTo(int v, int lo, int hi) pure nothrow @safe @nogc {
     return v < lo ? lo : v > hi ? hi : v;
 }
 
-struct Screen
-{
+struct Screen {
     int cols, rows;
     Cell[] cells;                // row after row
     int x, y;                    // cursor
@@ -64,21 +58,18 @@ struct Screen
     private Pen pen;
     private int savedX, savedY;
 
-    this(int cols, int rows) pure nothrow @safe
-    {
+    this(int cols, int rows) pure nothrow @safe {
         this.cols = cols;
         this.rows = rows;
         cells = new Cell[cols * rows];
     }
 
-    ref inout(Cell) cell(int cx, int cy) inout pure nothrow @safe @nogc
-    {
+    ref inout(Cell) cell(int cx, int cy) inout pure nothrow @safe @nogc {
         return cells[cy * cols + cx];
     }
 
     /// Text of one row without trailing spaces (handy in tests).
-    string line(int n) const pure @safe
-    {
+    string line(int n) const pure @safe {
         string s;
         foreach (c; 0 .. cols)
             s ~= text(cell(c, n).ch);
@@ -87,8 +78,7 @@ struct Screen
         return s;
     }
 
-    void resize(int newCols, int newRows) pure nothrow @safe
-    {
+    void resize(int newCols, int newRows) pure nothrow @safe {
         auto fresh = Screen(newCols, newRows);
         // When shrinking in height, drop rows from the top, not the cursor's.
         const skip = y >= newRows ? y - newRows + 1 : 0;
@@ -105,10 +95,8 @@ struct Screen
         pendingWrap = false;
     }
 
-    void apply(const Action a) pure @safe
-    {
-        final switch (a.kind)
-        {
+    void apply(const Action a) pure @safe {
+        final switch (a.kind) 
             case Kind.none:    break;
             case Kind.print:   put(a.ch); break;
             case Kind.control: control(a.ch); break;
@@ -117,11 +105,9 @@ struct Screen
         }
     }
 
-    private void put(dchar ch) pure nothrow @safe @nogc
-    {
+    private void put(dchar ch) pure nothrow @safe @nogc {
         // The line only wraps when the next character arrives.
-        if (pendingWrap)
-        {
+        if (pendingWrap) {
             x = 0;
             lineFeed();
         }
@@ -135,10 +121,8 @@ struct Screen
             x++;
     }
 
-    private void control(dchar c) pure nothrow @safe @nogc
-    {
-        switch (c)
-        {
+    private void control(dchar c) pure nothrow @safe @nogc {
+        switch (c) {
             case '\b':             moveTo(x - 1, y); break;
             case '\t':             moveTo((x / 8 + 1) * 8, y); break;
             case '\n', '\v', '\f': lineFeed(); break;
@@ -147,15 +131,13 @@ struct Screen
         }
     }
 
-    private void moveTo(int nx, int ny) pure nothrow @safe @nogc
-    {
+    private void moveTo(int nx, int ny) pure nothrow @safe @nogc {
         x = clampTo(nx, 0, cols - 1);
         y = clampTo(ny, 0, rows - 1);
         pendingWrap = false;
     }
 
-    private void lineFeed() pure nothrow @safe @nogc
-    {
+    private void lineFeed() pure nothrow @safe @nogc {
         pendingWrap = false;
         if (y < rows - 1)
             y++;
@@ -164,45 +146,38 @@ struct Screen
     }
 
     /// Empty cell using the current background color.
-    private Cell blank() const pure nothrow @safe @nogc
-    {
+    private Cell blank() const pure nothrow @safe @nogc {
         return Cell(' ', pen.fg, pen.bg);
     }
 
     /// Erases positions from `from` up to (not including) `to`.
-    private void erase(int from, int to) pure nothrow @safe @nogc
-    {
+    private void erase(int from, int to) pure nothrow @safe @nogc {
         cells[from .. to] = blank();
         pendingWrap = false;
     }
 
-    private void scrollUp() pure nothrow @safe @nogc
-    {
+    private void scrollUp() pure nothrow @safe @nogc {
         // Copy a whole row at a time: much faster than cell by cell.
         foreach (r; 1 .. rows)
             cells[(r - 1) * cols .. r * cols] = cells[r * cols .. (r + 1) * cols];
         erase((rows - 1) * cols, rows * cols);
     }
 
-    private void scrollDown() pure nothrow @safe @nogc
-    {
+    private void scrollDown() pure nothrow @safe @nogc {
         foreach_reverse (r; 1 .. rows)
             cells[r * cols .. (r + 1) * cols] = cells[(r - 1) * cols .. r * cols];
         erase(0, cols);
     }
 
-    private void saveCursor() pure nothrow @safe @nogc
-    {
+    private void saveCursor() pure nothrow @safe @nogc {
         savedX = x;
         savedY = y;
     }
 
-    private void escape(const Action a) pure nothrow @safe
-    {
+    private void escape(const Action a) pure nothrow @safe {
         if (a.intermediate)
             return;
-        switch (a.ch)
-        {
+        switch (a.ch) {
             case '7': saveCursor(); break;
             case '8': moveTo(savedX, savedY); break;
             case 'D': lineFeed(); break;
@@ -218,18 +193,15 @@ struct Screen
         }
     }
 
-    private void csi(const Action a) pure @safe
-    {
+    private void csi(const Action a) pure @safe {
         if (a.intermediate)
             return;
 
-        if (a.prefix == '?')                       // private modes
-        {
+        if (a.prefix == '?') {                       // private modes
             if (a.ch != 'h' && a.ch != 'l')
                 return;
             const on = a.ch == 'h';
-            foreach (mode; a.params[0 .. a.count])
-            {
+            foreach (mode; a.params[0 .. a.count]) {
                 if (mode == 1)
                     appCursor = on;
                 else if (mode == 25)
@@ -245,8 +217,7 @@ struct Screen
         const start = y * cols;                    // start of the row
         const end = start + cols;                  // end of the row
 
-        switch (a.ch)
-        {
+        switch (a.ch) {
             case 'A':      moveTo(x, y - n); break;
             case 'B', 'e': moveTo(x, y + n); break;
             case 'C', 'a': moveTo(x + n, y); break;
@@ -258,8 +229,7 @@ struct Screen
             case 'H', 'f': moveTo(a.param(1, 1) - 1, n - 1); break;
 
             case 'J':                              // erase in display
-                switch (a.param(0, 0))
-                {
+                switch (a.param(0, 0)) {
                     case 0: erase(pos, cast(int) cells.length); break;
                     case 1: erase(0, pos + 1); break;
                     case 2: erase(0, cast(int) cells.length); break;
@@ -268,8 +238,7 @@ struct Screen
                 break;
 
             case 'K':                              // erase in line
-                switch (a.param(0, 0))
-                {
+                switch (a.param(0, 0)) {
                     case 0: erase(pos, end); break;
                     case 1: erase(start, pos + 1); break;
                     case 2: erase(start, end); break;
@@ -281,8 +250,7 @@ struct Screen
                 erase(pos, pos + clampTo(n, 1, end - pos));
                 break;
 
-            case '@':                              // insert blanks
-            {
+            case '@': {                             // insert blanks
                 const k = clampTo(n, 1, end - pos);
                 foreach_reverse (i; pos + k .. end)
                     cells[i] = cells[i - k];
@@ -290,8 +258,7 @@ struct Screen
                 break;
             }
 
-            case 'P':                              // delete characters
-            {
+            case 'P': {                            // delete characters
                 const k = clampTo(n, 1, end - pos);
                 foreach (i; pos .. end - k)
                     cells[i] = cells[i + k];
@@ -320,18 +287,14 @@ struct Screen
     }
 
     /// CSI ... m (SGR): changes the pen colors.
-    private void sgr(const Action a) pure nothrow @safe @nogc
-    {
-        if (a.count == 0)
-        {
+    private void sgr(const Action a) pure nothrow @safe @nogc {
+        if (a.count == 0) {
             pen = Pen.init;
             return;
         }
-        for (int i = 0; i < a.count; i++)
-        {
+        for (int i = 0; i < a.count; i++) {
             const p = a.params[i];
-            switch (p)
-            {
+            switch (p) {
                 case 0:  pen = Pen.init; break;
                 case 7:  pen.inverse = true; break;
                 case 27: pen.inverse = false; break;
@@ -349,16 +312,12 @@ struct Screen
     }
 
     /// 38;5;N (256 colors) or 38;2;R;G;B. Returns how many parameters it used.
-    private static int extendedColor(const Action a, int i, ref uint target)
-        pure nothrow @safe @nogc
-    {
-        if (i + 2 < a.count && a.params[i + 1] == 5)
-        {
+    private static int extendedColor(const Action a, int i, ref uint target) pure nothrow @safe @nogc {
+        if (i + 2 < a.count && a.params[i + 1] == 5) {
             target = color256(a.params[i + 2]);
             return 2;
         }
-        if (i + 4 < a.count && a.params[i + 1] == 2)
-        {
+        if (i + 4 < a.count && a.params[i + 1] == 2) {
             target = (a.params[i + 2] & 255) << 16
                    | (a.params[i + 3] & 255) << 8
                    | (a.params[i + 4] & 255);
@@ -370,18 +329,15 @@ struct Screen
 
 // ---------------- tests ----------------
 
-version (unittest)
-{
-    private void feed(ref Screen s, string bytes) pure @safe
-    {
+version (unittest) {
+    private void feed(ref Screen s, string bytes) pure @safe {
         Parser p;
         foreach (char c; bytes)
             s.apply(p.feed(c));
     }
 }
 
-unittest // writing and wrapping
-{
+unittest {
     auto s = Screen(5, 3);
     s.feed("abcde");
     assert(s.x == 4 && s.y == 0);        // has not wrapped yet
@@ -389,29 +345,25 @@ unittest // writing and wrapping
     assert(s.line(0) == "abcde" && s.line(1) == "f");
 }
 
-unittest // scrolling
-{
+unittest {
     auto s = Screen(5, 2);
     s.feed("one\r\ntwo\r\nthree");
     assert(s.line(0) == "two" && s.line(1) == "three");
 }
 
-unittest // at the top, ESC M pushes everything down
-{
+unittest {
     auto s = Screen(5, 3);
     s.feed("one\r\ntwo\x1b[1;1H\x1bM");
     assert(s.line(0) == "" && s.line(1) == "one" && s.line(2) == "two");
 }
 
-unittest // positioning and erasing
-{
+unittest {
     auto s = Screen(10, 3);
     s.feed("abcdef\x1b[1;3H\x1b[K");
     assert(s.line(0) == "ab");
 }
 
-unittest // inserting and deleting characters
-{
+unittest {
     auto s = Screen(10, 1);
     s.feed("abcd\x1b[1;2H\x1b[2@");
     assert(s.line(0) == "a  bcd");
@@ -419,8 +371,7 @@ unittest // inserting and deleting characters
     assert(s.line(0) == "acd");
 }
 
-unittest // colors
-{
+unittest {
     auto s = Screen(10, 1);
     s.feed("\x1b[31mA\x1b[38;2;1;2;3mB\x1b[38;5;196mC\x1b[0mD");
     assert(s.cell(0, 0).fg == palette[1]);
@@ -429,15 +380,13 @@ unittest // colors
     assert(s.cell(3, 0).fg == defaultFg);
 }
 
-unittest // cursor position report
-{
+unittest {
     auto s = Screen(10, 5);
     s.feed("\x1b[3;4H\x1b[6n");
     assert(s.response == "\x1b[3;4R");
 }
 
-unittest // resizing keeps the cursor's row
-{
+unittest {
     auto s = Screen(10, 3);
     s.feed("one\r\ntwo\r\nthree");
     s.resize(6, 2);
@@ -445,8 +394,7 @@ unittest // resizing keeps the cursor's row
     assert(s.y == 1);
 }
 
-unittest // huge parameters and tiny screens must not overflow
-{
+unittest {
     auto s = Screen(1, 1);
     s.feed("ab\x1b[999999C\x1b[999999@\x1b[999999P\x1b[999999X\x1bM\x1b[999;999Hz");
     assert(s.line(0) == "z");
