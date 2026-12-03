@@ -1,3 +1,8 @@
+<<<<<<< HEAD
+=======
+/// Reads the shell's output in a thread of its own.
+///
+>>>>>>> eb5ce638151b45e0da1f6f437eee5a3d68f4e9d0
 /// The thread sleeps inside `poll` until the shell writes something, copies
 /// the bytes into a queue and wakes the main thread with an SDL event.
 /// While nothing happens, neither thread uses the CPU.
