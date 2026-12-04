@@ -1,7 +1,7 @@
 /// Turns the byte stream into actions. Does no drawing and no I/O.
 module parser;
 
-enum Kind { none, print, control, esc, csi }
+enum Kind { none, print, control, esc, csi, osc }
 
 /// What the parser understood.
 struct Action {
@@ -10,7 +10,9 @@ struct Action {
     char prefix = 0;         // '?', '>', '=' or '<' in CSI sequences
     char intermediate = 0;   // for example the '(' in ESC ( B
     int[16] params = 0;
+    bool[16] colon;
     int count = 0;
+    const(char)[] text;
 
     /// Parameter i; if missing or zero, returns the fallback.
     int param(int i, int fallback) const pure nothrow @safe @nogc {
@@ -18,7 +20,9 @@ struct Action {
     }
 }
 
-private enum State { ground, escape, intermediate, csi, str }
+private enum State { ground, escape, intermediate, csi, osc, oscEscape, ignore, ignoreEscape }
+
+enum maxOscLength = 1024 * 1024;
 
 /// State machine: receives one byte at a time.
 struct Parser {
@@ -27,10 +31,20 @@ struct Parser {
     private bool discard;     // a sequence we do not know how to handle
     private dchar partial;    // UTF-8 character being assembled
     private int remaining;    // how many bytes it still needs
+    private char[] osc;
+    private size_t oscLength;
 
-    Action feed(ubyte b) pure nothrow @safe @nogc {
+    Action feed(ubyte b) pure nothrow @safe {
+        switch (state) {
+            case State.osc:             return onOsc(b);
+            case State.oscEscape:       return onOscEscape(b);
+            case State.ignore:          return onIgnore(b);
+            case State.ignoreEscape:    return onIgnoreEscape(b);
+            default:                    break;
+        }
+
         // Control bytes are valid in almost every state.
-        if (b < 0x20 && state != State.str) {
+        if (b < 0x20) {
             remaining = 0;
             if (b == 0x1B)                       // ESC: starts a sequence
                 return startEscape();
@@ -41,12 +55,11 @@ struct Parser {
             return Action(Kind.control, b);
         }
 
-        final switch (state) {
-            case State.ground:       return onGround(b);
+        switch (state) {
             case State.escape:       return onEscape(b);
             case State.intermediate: return onIntermediate(b);
             case State.csi:          return onCsi(b);
-            case State.str:          return onString(b);
+            default:                 return onGround(b);
         }
     }
 
@@ -85,12 +98,12 @@ struct Parser {
         return Action.init;
     }
 
-    private Action onEscape(ubyte b) pure nothrow @safe @nogc {
+    private Action onEscape(ubyte b) pure nothrow @safe {
         if (b == '[') {
             state = State.csi;
         }
         else if (b == ']' || b == 'P' || b == '_' || b == '^' || b == 'X') {
-            state = State.str;                   // OSC, DCS and relatives
+            state = State.str;                   // DCS, APC, PM, SOS: skipped
         }
         else if (b >= 0x20 && b <= 0x2F) {
             current.intermediate = b;
@@ -116,10 +129,11 @@ struct Parser {
             if (*p > 65_535)
                 *p = 65_535;
         }
-        else if (b == ';') {
+        else if (b == ';' || b == ':') {
             if (current.count == 0)
                 current.count = 1;
             if (current.count < current.params.length)
+                current.colon[current.count] = b == ':';
                 current.count++;
             else
                 discard = true;
