@@ -102,8 +102,12 @@ struct Parser {
         if (b == '[') {
             state = State.csi;
         }
-        else if (b == ']' || b == 'P' || b == '_' || b == '^' || b == 'X') {
-            state = State.str;                   // DCS, APC, PM, SOS: skipped
+        else if (b == ']') {
+            oscLength = 0;                          // start a fresh string
+            state = State.osc;                      // OSC: title, colors...
+        }
+        else if (b == 'P' || b == '_' || b == '^' || b == 'X') {
+            state = State.ignore;                   // DCS, APC, PM, SOS: skipped
         }
         else if (b >= 0x20 && b <= 0x2F) {
             current.intermediate = b;
@@ -128,20 +132,16 @@ struct Parser {
             *p = *p * 10 + (b - '0');
             if (*p > 65_535)
                 *p = 65_535;
-        }
-        else if (b == ';' || b == ':') {
+        } else if (b == ';' || b == ':') {
             if (current.count == 0)
                 current.count = 1;
-            if (current.count < current.params.length)
+            if (current.count < current.params.length) {
                 current.colon[current.count] = b == ':';
                 current.count++;
-            else
+            } else
                 discard = true;
-        }
-        else if (b >= '<' && b <= '?')
+        } else if (b >= '<' && b <= '?')
             current.prefix = b;
-        else if (b == ':')
-            discard = true;                      // subparameters: later
         else if (b >= 0x20 && b <= 0x2F)
             current.intermediate = b;
         else if (b >= 0x40 && b <= 0x7E)
@@ -151,12 +151,56 @@ struct Parser {
         return Action.init;
     }
 
-    // For now we swallow the text (window title etc.) up to BEL or ESC \.
-    private Action onString(ubyte b) pure nothrow @safe @nogc {
-        if (b == 0x1B)
-            return startEscape();
-        if (b == 0x07 || b == 0x18 || b == 0x1A)
+    // OSC text end with BEL or with ESC \ (string terminator)
+
+    private Action onOsc(ubyte b) pure nothrow @safe {
+        if (b == 0x07)
+            return finishOsc();
+        if (b == 0x1B){
+            state = State.oscEscape;
+            return Action.init;
+        }
+        if (b == 0x18 || b == 0x1A) {
             state = State.ground;
+            return Action.init;
+        }
+        if (oscLength == maxOscLength)
+            return Action.init;                 // too long
+        if (oscLength == osc.length)            // double the buffer
+            osc.length = osc.length == 0 ? 256 : osc.length * 2;
+        osc[oscLength++] = cast(char) b;
+        return Action.init;
+    }
+    
+    private Action onOscEscape(ubyte b) pure nothrow @safe {
+        if (b == '\\')
+            return finishOsc();
+        auto a = finishOsc();
+        startEscape();
+        onEscape(b);
+        return a;
+    }
+
+    private Action finishOsc() pure nothrow @safe {
+        state = State.ground;
+        Action a;
+        a.kind = Kind.osc;
+        a.text = osc[0 .. oscLength];
+        return a;
+    }
+
+    private Action onIgnore(ubyte b) pure nothrow @safe @nogc {
+        if (b == 0x1B)
+            state = State.ignoreEscape;
+        else if (b == 0x07 || b == 0x18 || b == 0x1A)
+            state = State.ground;
+        return Action.init;
+    }
+
+    private Action onIgnoreEscape(ubyte b) pure nothrow @safe @nogc {
+        state = b == 0x1B ? State.ignoreEscape : State.ground;
+        if (b != '\\' && b != 0x1B)
+            state = State.ignore;
         return Action.init;
     }
 
@@ -170,23 +214,27 @@ struct Parser {
     }
 }
 
-// ---------------- tests ----------------
 
-version (unittest) {
+version (unittest){
     /// Feeds the whole string and keeps only the meaningful actions.
-    private Action[] parse(string bytes) pure nothrow @safe {
+    private Action[] parse(string bytes) pure nothrow @safe
+    {
         Parser p;
         Action[] actions;
-        foreach (char c; bytes) {
-            const a = p.feed(c);
+        foreach (char c; bytes)
+        {
+            auto a = p.feed(c);
             if (a.kind != Kind.none)
+            {
+                a.text = a.text.dup;   // the parser reuses its buffer
                 actions ~= a;
+            }
         }
         return actions;
     }
 }
 
-unittest {
+unittest { // text, accents and controls
     const a = parse("ç€\n");
     assert(a.length == 3);
     assert(a[0].ch == 'ç');
@@ -194,27 +242,38 @@ unittest {
     assert(a[2].kind == Kind.control && a[2].ch == '\n');
 }
 
-unittest {
+unittest  {// CSI sequence with parameters
     const a = parse("\x1b[12;40H");
     assert(a.length == 1);
     assert(a[0].kind == Kind.csi && a[0].ch == 'H');
     assert(a[0].param(0, 1) == 12 && a[0].param(1, 1) == 40);
 }
 
-unittest {
+unittest { // private prefix
     const a = parse("\x1b[?25l");
     assert(a[0].prefix == '?' && a[0].params[0] == 25 && a[0].ch == 'l');
 }
 
-unittest {
-    const a = parse("\x1b]0;title\x07A\x1b]0;other\x1b\\B");
-    assert(a.length == 3);
-    assert(a[0].ch == 'A');
-    assert(a[1].kind == Kind.esc && a[1].ch == '\\');
-    assert(a[2].ch == 'B');
+unittest { // colon subparameters, as in curly underlines: CSI 4:3 m
+    const a = parse("\x1b[4:3m");
+    assert(a[0].count == 2 && a[0].params[1] == 3 && a[0].colon[1]);
 }
 
-unittest {
+unittest { // OSC text, ended by BEL or by ESC \
+    const a = parse("\x1b]0;title\x07A\x1b]2;other\x1b\\B");
+    assert(a.length == 4);
+    assert(a[0].kind == Kind.osc && a[0].text == "0;title");
+    assert(a[1].ch == 'A');
+    assert(a[2].kind == Kind.osc && a[2].text == "2;other");
+    assert(a[3].ch == 'B');
+}
+
+unittest { // DCS and APC strings are skipped entirely
+    const a = parse("\x1bPq#0;2;0;0;0\x1b\\X\x1b_Gf=24;AAAA\x1b\\Y");
+    assert(a.length == 2 && a[0].ch == 'X' && a[1].ch == 'Y');
+}
+
+unittest { // random garbage must not crash the parser
     Parser p;
     uint seed = 1;
     foreach (i; 0 .. 100_000)

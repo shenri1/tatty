@@ -71,3 +71,7 @@ enum {
 #include FT_FREETYPE_H
 
 enum { FONT_RENDER = FT_LOAD_RENDER };
+
+#include FT_SYNTHESIS_H
+
+enum { FONT_DEFAULT = FT_LOAD_DEFAULT };

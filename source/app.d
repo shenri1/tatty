@@ -6,12 +6,12 @@ import font : Font;
 import keyboard : encodeKey;
 import parser : Parser;
 import pty : Pty;
-import renderer : Renderer;
 import reader : ShellReader;
+import renderer : Renderer;
 import screen : Screen;
 import std.algorithm : min;
 import std.stdio : stderr;
-import std.string : fromStringz;
+import std.string : fromStringz, toStringz;
 
 enum fontSize = 16;   // in pixels, at 100% display scale
 
@@ -26,6 +26,7 @@ int main() {
         return fail("SDL_Init");
     scope (exit) SDL_Quit();
 
+    // Our own event type: the reader thread uses it to wake us up.
     const wakeEvent = SDL_RegisterEvents(1);
     if (wakeEvent == 0)
         return fail("SDL_RegisterEvents");
@@ -78,9 +79,12 @@ int main() {
     Renderer.grid(widthPx, heightPx, font, cols, rows);
 
     auto screen = Screen(cols, rows);
+    screen.cellWidth = font.width;
+    screen.cellHeight = font.height;
     Parser parser;
     Pty shell;
-    if (!shell.spawn(cols, rows)) {
+    if (!shell.spawn(cols, rows))
+    {
         stderr.writeln("could not create the pseudo-terminal");
         return 1;
     }
@@ -90,44 +94,46 @@ int main() {
 
     SDL_StartTextInput(window);
 
-    ubyte[] incoming;
-    size_t parsed;
+    ubyte[] incoming;         // bytes received but not parsed yet
+    size_t parsed;            // how many of them were already parsed
     bool running = true;
     bool redraw = true;
-    bool visible = true;
+    bool visible = true;      // false while the window is hidden or minimized
+    bool focused = true;
     ulong lastDraw = 0;       // in milliseconds
+    ulong syncSince = 0;      // when the program started a synchronized update
 
     while (running) {
         if (parsed == incoming.length) {
             incoming.length = 0;
             parsed = 0;
             if (reader.take(incoming))
-                break;
+                break;                     // the shell has exited
         }
 
         const behind = parsed < incoming.length;
         SDL_Event event;
         bool got;
-
         if (behind)
             got = SDL_WaitEventTimeout(&event, 0);
-        else if (shell.hasPending)
+        else if (shell.hasPending || (redraw && screen.syncOutput))
             got = SDL_WaitEventTimeout(&event, 10);
         else
             got = SDL_WaitEvent(&event);
 
-        if (got){
+        if (got) {
             do {
-                if(event.type == wakeEvent)
-                    continue;
+                if (event.type == wakeEvent)
+                    continue;          // only wakes us; data is taken below
 
-                switch (event.type){
+                switch (event.type) {
                 case SDL_EVENT_QUIT:
                     running = false;
                     break;
 
                 case SDL_EVENT_KEY_DOWN:
-                    shell.send(encodeKey(event.key.key, event.key.mod, screen.appCursor));
+                    shell.send(encodeKey(event.key.key, event.key.mod,
+                                         screen.appCursor));
                     break;
 
                 case SDL_EVENT_TEXT_INPUT:
@@ -140,6 +146,15 @@ int main() {
                     redraw = true;
                     break;
 
+                case SDL_EVENT_WINDOW_FOCUS_GAINED:
+                case SDL_EVENT_WINDOW_FOCUS_LOST:
+                    focused = event.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
+                    if (screen.focusReporting)     // vim, tmux... asked for it
+                        shell.send(focused ? "\x1b[I" : "\x1b[O");
+                    redraw = true;
+                    break;
+
+                // Drawing a hidden window can block on Wayland: skip it.
                 case SDL_EVENT_WINDOW_OCCLUDED:
                 case SDL_EVENT_WINDOW_HIDDEN:
                 case SDL_EVENT_WINDOW_MINIMIZED:
@@ -156,13 +171,15 @@ int main() {
                 case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
                     if (!loadFont())
                         return fail("font");
+                    screen.cellWidth = font.width;
+                    screen.cellHeight = font.height;
                     SDL_GetWindowSizeInPixels(window, &widthPx, &heightPx);
                     Renderer.grid(widthPx, heightPx, font, cols, rows);
                     if (cols != screen.cols || rows != screen.rows) {
                         screen.resize(cols, rows);
                         shell.resize(cols, rows, widthPx, heightPx);
                     }
-                    visible =  true;
+                    visible = true;
                     redraw = true;
                     break;
 
@@ -189,11 +206,26 @@ int main() {
             screen.response = null;
         }
         shell.flush();
+        if (screen.titleChanged) {
+            SDL_SetWindowTitle(window, screen.title.toStringz);
+            screen.titleChanged = false;
+        }
+        if (screen.bell) {
+            if (!focused)                      // ask the desktop for attention
+                SDL_FlashWindow(window, SDL_FLASH_BRIEFLY);
+            screen.bell = false;
+        }
 
         const now = SDL_GetTicks();
         const stillBehind = parsed < incoming.length;
-        if (redraw && running && (!stillBehind || now - lastDraw >= 16)) {
-            renderer.draw(screen, font, widthPx, heightPx);
+        if (!screen.syncOutput)
+            syncSince = 0;
+        else if (syncSince == 0)
+            syncSince = now;
+        const holding = screen.syncOutput && now - syncSince < 150;
+        if (redraw && visible && running && !holding
+            && (!stillBehind || now - lastDraw >= 16)) {
+            renderer.draw(screen, font, widthPx, heightPx, focused);
             SDL_GL_SwapWindow(window);
             redraw = false;
             lastDraw = now;
