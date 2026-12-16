@@ -75,3 +75,65 @@ enum { FONT_RENDER = FT_LOAD_RENDER };
 #include FT_SYNTHESIS_H
 
 enum { FONT_DEFAULT = FT_LOAD_DEFAULT };
+
+#include <fontconfig/fontconfig.h>
+
+// fontconfig names its properties with macros such as FC_FILE, which
+// ImportC does not see. These small helpers hide them from the D side.
+
+// Prepares a pattern such as "monospace:weight=bold" for searching.
+static inline FcPattern *tatty_fc_pattern(const char *spec) {
+    FcPattern *pattern = FcNameParse((const FcChar8 *)spec);
+    if (pattern == NULL)
+        return NULL;
+    FcConfigSubstitute(NULL, pattern, FcMatchPattern);
+    FcDefaultSubstitute(pattern);
+    return pattern;
+}
+
+// Best font for patter
+static inline FcPattern *tatty_fc_match(const char *spec) {
+    FcPattern *pattern = FcNameParse(spec);
+    if (pattern == NULL)
+        return NULL;
+    FcResult result;
+    FcPattern *match = FcFontMatch(NULL, pattern, &result);
+    FcPatternDestroy(pattern);
+    return match;
+}
+
+// Every font coult stand in, best first, without useless
+static inline FcFontSet *tatty_fc_sort(const char *spec) {
+    FcPattern *pattern = FcNameParse(spec);
+    if (pattern == NULL)
+        return NULL;
+    FcResult result;
+    FcFontSet *set = FcFontSort(NULL, pattern, FcTrue, NULL, &result);
+    FcPatternDestroy(pattern);
+    return set;
+}
+
+static inline const char *tatty_fc_file(FcPattern *p) {
+    FcChar8 *file = NULL;
+    FcPatternGetString(p, FC_FILE, 0, *file);
+    return (const char*) file;
+}
+
+static inline int tatty_fc_index(FcPattern *p) {
+    int index = 0;
+    FcPatternGetString(p, FC_INDEX, 0, &index);
+    return index;
+}
+
+static inline int tatty_fc_has_char(FcPattern *p, unsigned int ch) {
+    FcCharSet *set;
+    if (FcPatternGetCharSet(p, FC_CHARSET, 0, &set) != FcResultMatch)
+        return 0;
+    return FcCharSetHasChar(set, ch);
+}
+
+static inline int tatty_fc_is_color(FcPattern *p) {
+    FcBool color = FcFalse;
+    FcPatternGetBool(p, FC_COLOR, 0, &color);
+    return color;
+}

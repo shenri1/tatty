@@ -1,9 +1,9 @@
 /// Finds monospace fonts and turns characters into pixels.
 module font;
 
+import boxdraw : drawBoxChar;
 import cdeps;
-import std.process : execute;
-import std.string : toStringz;
+import std.string : fromStringz, toStringz;
 
 /// The four styles a terminal needs.
 enum Face : ubyte { regular, bold, italic, boldItalic }
@@ -15,12 +15,19 @@ struct Font {
     int lineThickness;      // thickness of underlines and other lines
 
     private int baseline;   // distance from the top to the baseline
+    private int pixels;     // the size asked for
     private FT_Library library;
     private FT_Face[4] faces;
     private bool[4] fakeBold, fakeItalic;   // style missing: imitate it
 
+    // Fallback fonts, for characters the main font does not have.
+    private FcFontSet* fallbackSet;         // candidates, best first
+    private FT_Face[] fallbackFaces;        // opened only when needed
+    private int[dchar] fallbackFor;         // character -> candidate (-1: none)
+
     bool load(int sizeInPixels) {
-        if (FT_Init_FreeType(&library) != 0)
+        pixels = sizeInPixels;
+        if (!FcInit() || FT_Init_FreeType(&library) != 0)
             return false;
 
         // fontconfig picks the system's monospace font for each style.
@@ -28,27 +35,29 @@ struct Font {
             "monospace", "monospace:weight=bold",
             "monospace:slant=italic", "monospace:weight=bold:slant=italic",
         ];
-        string[4] files;
+        string[4] ids;      // file and index, to spot repeated fonts
         foreach (i, pattern; patterns) {
-            const r = execute(["fc-match", "--format=%{file}", pattern]);
-            if (r.status != 0 || r.output.length == 0)
+            auto match = tatty_fc_match(pattern.toStringz);
+            if (match is null)
                 return false;
-            files[i] = r.output;
+            scope (exit) FcPatternDestroy(match);
+            faces[i] = open(match);
+            if (faces[i] is null)
+                return false;
+            ids[i] = tatty_fc_file(match).fromStringz.idup ~ "#"
+                   ~ cast(char)('0' + tatty_fc_index(match));
         }
 
-        foreach (i; 0 .. 4) {
-            if (FT_New_Face(library, files[i].toStringz, 0, &faces[i]) != 0)
-                return false;
-            if (FT_Set_Pixel_Sizes(faces[i], 0, sizeInPixels) != 0)
-                return false;
-        }
-
-        // When a style has no file of its own, fontconfig returns the
+        // When a style has no font of its own, fontconfig returns the
         // regular one; FreeType can then imitate bold and italic.
-        fakeBold[Face.bold] = files[Face.bold] == files[Face.regular];
-        fakeItalic[Face.italic] = files[Face.italic] == files[Face.regular];
-        fakeBold[Face.boldItalic] = files[Face.boldItalic] == files[Face.italic];
-        fakeItalic[Face.boldItalic] = files[Face.boldItalic] == files[Face.bold];
+        fakeBold[Face.bold] = ids[Face.bold] == ids[Face.regular];
+        fakeItalic[Face.italic] = ids[Face.italic] == ids[Face.regular];
+        fakeBold[Face.boldItalic] = ids[Face.boldItalic] == ids[Face.italic];
+        fakeItalic[Face.boldItalic] = ids[Face.boldItalic] == ids[Face.bold];
+
+        fallbackSet = tatty_fc_sort("monospace");
+        if (fallbackSet !is null)
+            fallbackFaces = new FT_Face[fallbackSet.nfont];
 
         // FreeType uses units of 1/64 pixel; ">> 6" divides by 64.
         auto regular = faces[Face.regular];
@@ -72,23 +81,73 @@ struct Font {
         return width > 0 && height > 0;
     }
 
+    private FT_Face open(FcPattern* pattern) {
+        FT_Face face;
+        if (FT_New_Face(library, tatty_fc_file(pattern), tatty_fc_index(pattern), &face) != 0)
+            return null;
+        if (FT_Set_Pixel_Sizes(face, 0, pixels) != 0) {
+            FT_Done_Face(face);
+            return null;
+        }
+        return face;
+    }
+
+    /// The fallback font that has `ch`, or null. The answer is remembered,
+    /// so each character is searched for only once.
+    private FT_Face fallback(dchar ch) {
+        if (auto known = ch in fallbackFor)
+            return *known < 0 ? null : fallbackFaces[*known];
+
+        int found = -1;
+        foreach (i; 0 .. fallbackSet is null ? 0 : fallbackSet.nfont) {
+            auto pattern = fallbackSet.fonts[i];
+            // Color fonts (emoji) need another kind of drawing: stage 1.
+            if (tatty_fc_is_color(pattern) || !tatty_fc_has_char(pattern, ch))
+                continue;
+            if (fallbackFaces[i] is null)
+                fallbackFaces[i] = open(pattern);
+            if (fallbackFaces[i] !is null) {
+                found = i;
+                break;
+            }
+        }
+        fallbackFor[ch] = found;
+        return found < 0 ? null : fallbackFaces[found];
+    }
+
     /// Draws the character into a bitmap `cells` cells wide and one cell
     /// tall (one byte per pixel: 0 is empty, 255 is full).
     void rasterize(dchar ch, Face style, int cells, ubyte[] target) {
         target[] = 0;
+        const w = width * cells;
+
+        // Lines, blocks and Powerline arrows are drawn by code.
+        if (cells == 1 && drawBoxChar(ch, target, width, height, lineThickness))
+            return;
+
         auto face = faces[style];
+        bool bold = fakeBold[style], italic = fakeItalic[style];
+        if (FT_Get_Char_Index(face, ch) == 0) {
+            // Missing in the main font: try the fallbacks. They rarely
+            // come in every style, so bold and italic are imitated.
+            if (auto other = fallback(ch)) {
+                face = other;
+                bold = style == Face.bold || style == Face.boldItalic;
+                italic = style == Face.italic || style == Face.boldItalic;
+            }
+        }
+
         if (FT_Load_Char(face, ch, FONT_DEFAULT) != 0)
             return;
         auto glyph = face.glyph;
-        if (fakeBold[style])
+        if (bold)
             FT_GlyphSlot_Embolden(glyph);
-        if (fakeItalic[style])
+        if (italic)
             FT_GlyphSlot_Oblique(glyph);
         if (FT_Render_Glyph(glyph, FT_RENDER_MODE_NORMAL) != 0)
             return;
 
         const bmp = &glyph.bitmap;
-        const w = width * cells;
         foreach (int r; 0 .. cast(int) bmp.rows) {
             const py = baseline - glyph.bitmap_top + r;
             if (py < 0 || py >= height)
@@ -108,6 +167,16 @@ struct Font {
                 FT_Done_Face(face);
             face = null;
         }
+        foreach (ref face; fallbackFaces) {
+            if (face !is null)
+                FT_Done_Face(face);
+            face = null;
+        }
+        fallbackFaces = null;
+        fallbackFor = null;
+        if (fallbackSet !is null)
+            FcFontSetDestroy(fallbackSet);
+        fallbackSet = null;
         if (library !is null)
             FT_Done_FreeType(library);
         library = null;
