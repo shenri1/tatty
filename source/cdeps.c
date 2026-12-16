@@ -93,7 +93,7 @@ static inline FcPattern *tatty_fc_pattern(const char *spec) {
 
 // Best font for patter
 static inline FcPattern *tatty_fc_match(const char *spec) {
-    FcPattern *pattern = FcNameParse(spec);
+    FcPattern *pattern = tatty_fc_pattern(spec);
     if (pattern == NULL)
         return NULL;
     FcResult result;
@@ -104,7 +104,7 @@ static inline FcPattern *tatty_fc_match(const char *spec) {
 
 // Every font coult stand in, best first, without useless
 static inline FcFontSet *tatty_fc_sort(const char *spec) {
-    FcPattern *pattern = FcNameParse(spec);
+    FcPattern *pattern = tatty_fc_pattern(spec);
     if (pattern == NULL)
         return NULL;
     FcResult result;
