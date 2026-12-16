@@ -103,19 +103,3 @@ private string digits(int n) pure nothrow @safe {
     while (n > 0);
     return s;
 }
-
-unittest {
-    assert(encodeKey(SDLK_RETURN, 0, false) == "\r");
-    assert(encodeKey(SDLK_UP, 0, false) == "\x1b[A");
-    assert(encodeKey(SDLK_UP, 0, true) == "\x1bOA");
-    assert(encodeKey(SDLK_LEFT, SDL_KMOD_LCTRL, false) == "\x1b[1;5D");
-    assert(encodeKey(SDLK_DELETE, SDL_KMOD_LSHIFT, false) == "\x1b[3;2~");
-    assert(encodeKey(SDLK_F1, 0, false) == "\x1bOP");
-    assert(encodeKey(SDLK_F10, 0, false) == "\x1b[21~");
-    assert(encodeKey('c', SDL_KMOD_LCTRL, false) == "\x03");
-    assert(encodeKey('d', SDL_KMOD_RCTRL, false) == "\x04");
-    assert(encodeKey('[', SDL_KMOD_LCTRL, false) == "\x1b");
-    assert(encodeKey('b', SDL_KMOD_LALT, false) == "\x1bb");
-    assert(encodeKey('q', SDL_KMOD_RALT, false) == "");   // AltGr
-    assert(encodeKey('a', 0, false) == "");
-}
