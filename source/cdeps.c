@@ -115,7 +115,7 @@ static inline FcFontSet *tatty_fc_sort(const char *spec) {
 
 static inline const char *tatty_fc_file(FcPattern *p) {
     FcChar8 *file = NULL;
-    FcPatternGetString(p, FC_FILE, 0, *file);
+    FcPatternGetString(p, FC_FILE, 0, &file);
     return (const char*) file;
 }
 
