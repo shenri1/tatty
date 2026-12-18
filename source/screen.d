@@ -4,6 +4,7 @@ module screen;
 
 import parser : Action, Kind, Parser;
 import std.conv : text, to;
+import width : charWidth;
 
 struct Color {
     uint value;
@@ -123,7 +124,7 @@ struct Screen {
     MouseMode mouseMode;    
     bool mouseSgr;                  // mouse reports in SGR format (?1006)
 
-    itn modifyOtherKeys;
+    int modifyOtherKeys;
     private int[] keyFlagsMain, keyFlagsAlt;
     
     // Colors, which programs may change with OSC 4/10/11/12.
@@ -195,7 +196,6 @@ struct Screen {
         return grid[cy].cells[cx];
     }
 
-    // ---------------- reading the text, history included ----------------
     // Lines are numbered from the oldest one in the history (index 0) to
     // the last row of the screen. On the alternate grid there is no history.  
 
@@ -203,7 +203,7 @@ struct Screen {
         return altScreen ? 0 : historyCount;
     }
 
-    size_t lineCount() conste pure nothrow @safe @nogc {
+    size_t lineCount() const pure nothrow @safe @nogc {
         return historySize + rows;
     }
 
@@ -262,7 +262,7 @@ struct Screen {
     
     int keyFlags() const pure nothrow @safe @nogc {
         const stack = altScreen ? keyFlagsAlt : keyFlagsMain;
-        retrun stack.length ? stack[$ - 1] : 0;
+        return stack.length ? stack[$ - 1] : 0;
     }
 
     void clearDirty() pure nothrow @safe @nogc {
@@ -289,7 +289,7 @@ struct Screen {
         cols = newCols;
         rows = newRows;
         x = clampTo(x, 0, cols - 1);
-        y = clampTo(y - skip, 0, rows - 1);
+        y = clampTo(y, 0, rows - 1);
         foreach (s; [&savedMain, &savedAlt]) {
             s.x = clampTo(s.x, 0, cols - 1);
             s.y = clampTo(s.y, 0, rows - 1);
@@ -421,11 +421,11 @@ struct Screen {
     }
 
    
-    private void put(dchar ch) pure nothrow @safe @nogc {
+    private void put(dchar ch) pure nothrow @safe {
         if (lineDrawing[charset])
             ch = decGraphics(ch);
 
-        int w = charWidth(ch)
+        int w = charWidth(ch);
         if (w == 0) {
             attach(ch);
             return;
@@ -516,7 +516,7 @@ struct Screen {
         }
     }
 
-    private void control(dchar c) pure nothrow @safe @nogc {
+    private void control(dchar c) pure nothrow @safe {
         switch (c) {
             case 0x07:             bell = true; break;
             case '\b':             moveTo(x - 1, y); break;
@@ -553,7 +553,7 @@ struct Screen {
         moveTo(x, ny);
     }
     
-    private void lineFeed() pure nothrow @safe @nogc {
+    private void lineFeed() pure nothrow @safe {
         pendingWrap = false;
         if (y == bottom)
             scrollUp(top, bottom, 1);
@@ -692,12 +692,12 @@ struct Screen {
            return;
        }
        if (a.intermediate == '#') {
-           if (a.ch == '8')
+           if (a.ch == '8'){
                 Cell e;
                 e.ch = 'E';
                 foreach (ref line; grid)
                     line.cells[] = e;
-                moveTo(0,0)
+                moveTo(0,0);
                 allDirty = true;
            }
            return;
@@ -804,9 +804,9 @@ struct Screen {
     
             case 'K':                              // erase in line
                 switch (a.param(0, 0)) {
-                    case 0: erase(pos, end); break;
-                    case 1: erase(start, pos + 1); break;
-                    case 2: erase(start, end); break;
+                    case 0: eraseCells(y, x, cols); break;
+                    case 1: eraseCells(y, 0, x + 1); break;
+                    case 2: eraseCells(y, 0, cols); break;
                     default: break;
                 }
                 break;

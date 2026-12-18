@@ -65,6 +65,7 @@ static inline void tatty_reset_signals(void){
 enum {
   MOD_CTRL = SDL_KMOD_CTRL,
   MOD_SHIFT = SDL_KMOD_SHIFT,
+  MOD_ALT = SDL_KMOD_ALT,
 };
 
 #include <ft2build.h>

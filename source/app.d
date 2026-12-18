@@ -7,13 +7,14 @@ import keyboard : encodeKey;
 import parser : Parser;
 import pty : Pty;
 import reader : ShellReader;
-import renderer : Renderer;
+import renderer : Overlay, Renderer;
 import screen : Screen;
 import std.algorithm : min;
 import std.stdio : stderr;
 import std.string : fromStringz, toStringz;
 
 enum fontSize = 16;   // in pixels, at 100% display scale
+enum wheelLines = 3;  // lines scrolled per step of the mouse wheel
 
 int fail(string where) {
     stderr.writeln(where, ": ", SDL_GetError().fromStringz);
@@ -83,8 +84,7 @@ int main() {
     screen.cellHeight = font.height;
     Parser parser;
     Pty shell;
-    if (!shell.spawn(cols, rows))
-    {
+    if (!shell.spawn(cols, rows)) {
         stderr.writeln("could not create the pseudo-terminal");
         return 1;
     }
@@ -101,7 +101,22 @@ int main() {
     bool visible = true;      // false while the window is hidden or minimized
     bool focused = true;
     ulong lastDraw = 0;       // in milliseconds
+    Overlay overlay;          // scroll position and what is drawn on top
+    ulong seenPushed = 0;     // history lines already accounted for
+    float wheel = 0;          // wheel movement not yet turned into lines
     ulong syncSince = 0;      // when the program started a synchronized update
+
+    void scrollBy(int lines) {
+        int target = overlay.scroll + lines;
+        const max = cast(int) screen.historySize;
+        if (target > max) target = max;
+        if (target < 0) target = 0;
+        if (target != overlay.scroll) {
+            overlay.scroll = target;
+            overlay.version_++;
+            redraw = true;
+        }
+    }
 
     while (running) {
         if (parsed == incoming.length) {
@@ -131,15 +146,49 @@ int main() {
                     running = false;
                     break;
 
-                case SDL_EVENT_KEY_DOWN:
-                    shell.send(encodeKey(event.key.key, event.key.mod,
-                                         screen.appCursor));
+                case SDL_EVENT_KEY_DOWN: {
+                    const key = event.key.key;
+                    const mod = event.key.mod;
+                    const shiftOnly = (mod & MOD_SHIFT) && !(mod & (MOD_CTRL | MOD_ALT));
+                    if (shiftOnly && !screen.altScreen) {
+                        if (key == SDLK_PAGEUP)   { scrollBy(screen.rows - 1); break; }
+                        if (key == SDLK_PAGEDOWN) { scrollBy(1 - screen.rows); break; }
+                        if (key == SDLK_HOME)     { scrollBy(int.max / 2); break; }
+                        if (key == SDLK_END)      { scrollBy(-int.max / 2); break; }
+                    }
+                    const bytes = encodeKey(key, event.key.mod, screen.appCursor);
+                    if (bytes.length) {
+                        scrollBy(-overlay.scroll);     // typing returns to the end
+                        shell.send(bytes);
+                    }
                     break;
+                }
 
                 case SDL_EVENT_TEXT_INPUT:
-                    if (!(SDL_GetModState() & (MOD_CTRL | SDL_KMOD_LALT)))
+                    if (!(SDL_GetModState() & (MOD_CTRL | SDL_KMOD_LALT))) {
+                        scrollBy(-overlay.scroll);
                         shell.send(event.text.text.fromStringz);
+                    }
                     break;
+
+                case SDL_EVENT_MOUSE_WHEEL: {
+                    // Touchpads send small fractions: add them up.
+                    wheel += event.wheel.y * wheelLines;
+                    const lines = cast(int) wheel;
+                    wheel -= lines;
+                    if (lines == 0)
+                        break;
+                    if (screen.altScreen) {
+                        // less, man, vim: the wheel becomes arrow keys.
+                        if (screen.alternateScroll)
+                            foreach (i; 0 .. lines > 0 ? lines : -lines)
+                                shell.send(encodeKey(lines > 0 ? SDLK_UP : SDLK_DOWN,
+                                                     0, screen.appCursor));
+                    }
+                    else
+                        scrollBy(lines);
+                    break;
+                }
 
                 case SDL_EVENT_WINDOW_EXPOSED:
                     visible = true;
@@ -201,6 +250,14 @@ int main() {
                 break;
         }
 
+        if (screen.pushedLines != seenPushed) {
+            if (overlay.scroll > 0)
+                scrollBy(cast(int)(screen.pushedLines - seenPushed));
+            seenPushed = screen.pushedLines;
+        }
+        if (overlay.scroll > screen.historySize)
+            scrollBy(0);
+
         if (screen.response.length > 0) {
             shell.send(screen.response);
             screen.response = null;
@@ -223,9 +280,8 @@ int main() {
         else if (syncSince == 0)
             syncSince = now;
         const holding = screen.syncOutput && now - syncSince < 150;
-        if (redraw && visible && running && !holding
-            && (!stillBehind || now - lastDraw >= 16)) {
-            renderer.draw(screen, font, widthPx, heightPx, focused);
+        if (redraw && visible && running && !holding && (!stillBehind || now - lastDraw >= 16)) {
+            renderer.draw(screen, font, widthPx, heightPx, focused, overlay);
             SDL_GL_SwapWindow(window);
             redraw = false;
             lastDraw = now;

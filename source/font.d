@@ -117,14 +117,22 @@ struct Font {
 
     /// Draws the character into a bitmap `cells` cells wide and one cell
     /// tall (one byte per pixel: 0 is empty, 255 is full).
-    void rasterize(dchar ch, Face style, int cells, ubyte[] target) {
-        target[] = 0;
-        const w = width * cells;
+    bool rasterize(const(dchar)[] text, Face style, int cells, ubyte[] coverage, ubyte[] color) {
+        coverage[] = 0;
 
         // Lines, blocks and Powerline arrows are drawn by code.
-        if (cells == 1 && drawBoxChar(ch, target, width, height, lineThickness))
-            return;
+        if (text.length == 1 && cells == 1 && drawBoxChar(text[0], coverage, width, height, lineThickness))
+            return false;
 
+        // Combining marks are drawn at the same spot as the base letter:
+        // their shapes are designed to sit on top of the previous one.
+        foreach (ch; text)
+            drawOne(ch, style, cells, coverage);
+        return false;
+    }
+
+    private void drawOne(dchar ch, Face style, int cells, ubyte[] target) {
+        const w = width * cells;
         auto face = faces[style];
         bool bold = fakeBold[style], italic = fakeItalic[style];
         if (FT_Get_Char_Index(face, ch) == 0) {
@@ -148,15 +156,20 @@ struct Font {
             return;
 
         const bmp = &glyph.bitmap;
+        int left = glyph.bitmap_left;
+        if (cells > 1 && bmp.width < w && left + cast(int) bmp.width > w)
+            left = (w - cast(int) bmp.width) / 2;
         foreach (int r; 0 .. cast(int) bmp.rows) {
             const py = baseline - glyph.bitmap_top + r;
             if (py < 0 || py >= height)
                 continue;                     // clip what falls outside
 
             foreach (int c; 0 .. cast(int) bmp.width) {
-                const px = glyph.bitmap_left + c;
-                if (px >= 0 && px < w)
-                    target[py * w + px] = bmp.buffer[r * bmp.pitch + c];
+                const px = left + c;
+                const v = bmp.buffer[r * bmp.pitch + c];
+                // Keep the strongest value where marks overlap the letter.
+                if (px >= 0 && px < w && target[py * w + px] < v)
+                    target[py * w + px] = v;
             }
         }
     }
