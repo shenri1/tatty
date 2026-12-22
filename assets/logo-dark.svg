@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="48 40 1272 440" role="img">
+<title>tatty</title>
+<g>
+<path fill="#1E1E2E" stroke="#F5C2E7" stroke-width="24" stroke-linejoin="round" d="M68 210V84q0-22 18-10l98 70h144l42-30 14 26 16-48 26-18q18-12 18 10v300a68 68 0 0 1-68 68H136a68 68 0 0 1-68-68z"/>
+<path fill="none" stroke="#A6E3A1" stroke-width="30" stroke-linecap="round" stroke-linejoin="round" d="M142 226l50 40-50 40"/>
+<rect x="318" y="220" width="46" height="92" rx="8" fill="#F5E0DC"/>
+<path fill="none" stroke="#F5C2E7" stroke-width="13" stroke-linecap="round" d="M188 366h120M208 350v32M248 350v32M288 350v32"/>
+<g transform="rotate(-12 420 404)"><rect x="364" y="350" width="112" height="108" rx="14" fill="#F9E2AF"/>
+<rect x="377" y="363" width="86" height="82" rx="6" fill="none" stroke="#B4793A" stroke-width="7" stroke-linecap="round" stroke-dasharray="13 13"/></g>
+</g>
+<g fill="none" stroke="#CDD6F4" stroke-width="38" stroke-linecap="round" stroke-linejoin="round">
+<path d="M590 126V312q0 44 44 44h10"/>
+<path d="M838 220V356M838 288a68 68 0 1 1-136 0a68 68 0 0 1 136 0"/>
+<path d="M922 126V312q0 44 44 44h10"/>
+<path d="M1048 126V312q0 44 44 44h10"/>
+<path d="M1156 220v72a62 62 0 0 0 124 0V220v150q0 70-70 70h-34"/>
+</g>
+<path fill="none" stroke="#F5C2E7" stroke-width="20" stroke-linecap="round" d="M548 206h22M612 206h22M878 206h22M942 206h22M1006 206h22M1070 206h22"/>
+</svg>
