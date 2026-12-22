@@ -1,12 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="48 40 1272 440" role="img">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="8 40 1312 440" role="img">
 <title>tatty</title>
 <g>
-<path fill="#1E1E2E" stroke="#F5C2E7" stroke-width="24" stroke-linejoin="round" d="M68 210V84q0-22 18-10l98 70h144l42-30 14 26 16-48 26-18q18-12 18 10v300a68 68 0 0 1-68 68H136a68 68 0 0 1-68-68z"/>
-<path fill="none" stroke="#A6E3A1" stroke-width="30" stroke-linecap="round" stroke-linejoin="round" d="M142 226l50 40-50 40"/>
-<rect x="318" y="220" width="46" height="92" rx="8" fill="#F5E0DC"/>
-<path fill="none" stroke="#F5C2E7" stroke-width="13" stroke-linecap="round" d="M188 366h120M208 350v32M248 350v32M288 350v32"/>
-<g transform="rotate(-12 420 404)"><rect x="364" y="350" width="112" height="108" rx="14" fill="#F9E2AF"/>
-<rect x="377" y="363" width="86" height="82" rx="6" fill="none" stroke="#B4793A" stroke-width="7" stroke-linecap="round" stroke-dasharray="13 13"/></g>
+<rect x="84" y="80" width="344" height="372" rx="92" fill="#1E1E2E" stroke="#F5C2E7" stroke-width="24"/>
+<path fill="#E39CCB" stroke="#1E1E2E" stroke-width="14" stroke-linejoin="round" d="M168 84C120 44 52 66 34 132c-14 52-20 118-8 164 10 36 52 38 66 4 20-48 14-138 76-216z"/>
+<path fill="#E39CCB" stroke="#1E1E2E" stroke-width="14" stroke-linejoin="round" d="M344 84c48-40 116-18 134 48 8 30 14 64 15 96l-44 8 40 40c-6 56-56 62-69 24-20-48-14-138-76-216z"/>
+<g transform="rotate(7 318 216)"><rect x="260" y="148" width="116" height="132" rx="18" fill="#F9E2AF"/>
+<rect x="273" y="161" width="90" height="106" rx="8" fill="none" stroke="#B4793A" stroke-width="7" stroke-linecap="round" stroke-dasharray="14 14"/></g>
+<path fill="none" stroke="#A6E3A1" stroke-width="30" stroke-linecap="round" stroke-linejoin="round" d="M150 172l48 42-48 42"/>
+<rect x="299" y="180" width="38" height="72" rx="7" fill="#1E1E2E"/>
+<path fill="#F38BA8" d="M262 374h52v28a26 26 0 0 1-52 0z"/>
+<path fill="none" stroke="#F5C2E7" stroke-width="13" stroke-linecap="round" d="M256 330v44M184 374h144M208 359v30M304 359v30"/>
+<path fill="#F5E0DC" stroke="#F5E0DC" stroke-width="18" stroke-linejoin="round" d="M228 300h56l-28 26z"/>
 </g>
 <g fill="none" stroke="#1E1E2E" stroke-width="38" stroke-linecap="round" stroke-linejoin="round">
 <path d="M590 126V312q0 44 44 44h10"/>
