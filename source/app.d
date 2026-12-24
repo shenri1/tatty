@@ -4,7 +4,7 @@ module app;
 
 import cdeps;
 import font : Font;
-import keyboard : encodeKey;
+import keyboard : KeyEvent, encodeKey, keysReplaceText;
 import links : findUrl;
 import mouse : Button, mouseReport, reportAlt, reportCtrl, reportShift;
 import parser : Parser;
@@ -19,11 +19,15 @@ import std.array : replace;
 import std.stdio : stderr;
 import std.string : fromStringz, toStringz;
 
-enum fontSize = 16;   // in pixels, at 100% display scale
-enum wheelLines = 3;  // lines scrolled per step of the mouse wheel
+enum fontSize = 16;            // in pixels, at 100% display scale
+enum wheelLines = 3;           // lines scrolled per step of the mouse wheel
 enum uint selectionColor = 0x585B70;
 enum uint matchColor = 0x5A4A2A;         // search results
 enum uint currentMatchColor = 0xA6743A;  // the selected result
+
+// Window look. Fixed until the configuration stage arrives.
+enum float backgroundOpacity = 1.0f;     // try 0.9 for a see-through window
+enum float unfocusedDim = 0.12f;         // darken the window without focus
 
 int fail(string where) {
     stderr.writeln(where, ": ", SDL_GetError().fromStringz);
@@ -68,6 +72,9 @@ struct App {
     int lastReportCol = -1, lastReportRow = -1;
     bool draggingScrollbar;
     SDL_Cursor* textCursor, linkCursor;
+    bool unicodeInput;             // Ctrl+Shift+U: typing a code point
+    string unicodeHex;
+    string preedit;                // text the input method is composing
 
     int run() {
         SDL_SetHint("SDL_VIDEO_DRIVER", "wayland,x11");
@@ -83,9 +90,10 @@ struct App {
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+        SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);   // for a see-through background
 
         window = SDL_CreateWindow("tatty", 900, 560,
-            WINDOW_OPENGL | WINDOW_RESIZABLE | WINDOW_HIGH_DPI);
+            WINDOW_OPENGL | WINDOW_RESIZABLE | WINDOW_HIGH_DPI | WINDOW_TRANSPARENT);
         if (window is null)
             return fail("SDL_CreateWindow");
         scope (exit) SDL_DestroyWindow(window);
@@ -122,6 +130,7 @@ struct App {
         textCursor = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_TEXT);
         linkCursor = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
         SDL_SetCursor(textCursor);
+        overlay.opacity = backgroundOpacity;
         SDL_StartTextInput(window);
 
         while (running)
@@ -239,7 +248,7 @@ struct App {
 
     void handle(ref SDL_Event event) {
         if (event.type == wakeEvent)
-            return;
+            return;                            // only wakes us; data comes in step()
 
         switch (event.type) {
         case SDL_EVENT_QUIT:
@@ -252,16 +261,11 @@ struct App {
             break;
 
         case SDL_EVENT_TEXT_INPUT:
-            if (search.open) {
-                // While searching, typing goes to the search bar.
-                import std.conv : to;
-                search.query ~= event.text.text.fromStringz.to!dstring;
-                runSearch();
-            }
-            else if (!(SDL_GetModState() & (MOD_CTRL | SDL_KMOD_LALT))) {
-                scrollBy(-overlay.scroll);     // typing returns to the end
-                shell.send(event.text.text.fromStringz);
-            }
+            onText(event.text.text.fromStringz.idup);
+            break;
+
+        case SDL_EVENT_TEXT_EDITING:          // an input method is composing
+            setPreedit(event.edit.text.fromStringz.idup);
             break;
 
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -292,6 +296,7 @@ struct App {
             focused = event.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
             if (screen.focusReporting)         // vim, tmux... asked for it
                 shell.send(focused ? "\x1b[I" : "\x1b[O");
+            overlay.dim = focused ? 0 : unfocusedDim;
             redraw = true;
             break;
 
@@ -350,37 +355,127 @@ struct App {
         // Ctrl shows which text can be clicked: check again on every change.
         if (key == SDLK_LCTRL || key == SDLK_RCTRL)
             updateHover();
-        if (!e.down)
-            return;
 
-        if (search.open) {
-            onSearchKey(key, shift);
-            return;
-        }
+        if (e.down) {
+            if (search.open) {
+                onSearchKey(key, shift);
+                return;
+            }
+            if (unicodeInput) {
+                onUnicodeKey(key);
+                return;
+            }
 
-        // The terminal's own shortcuts.
-        if (ctrl && shift && !alt) {
-            if (key == 'c') { copy(false); return; }
-            if (key == 'v') { pasteFrom(false); return; }
-            if (key == 'f') { openSearch(); return; }
-        }
-        if (shift && !ctrl && !alt) {
-            if (key == SDLK_INSERT) { pasteFrom(true); return; }
-            // Shift + PageUp/PageDown/Home/End move through the history;
-            // on the alternate grid they go to the program.
-            if (!screen.altScreen) {
-                if (key == SDLK_PAGEUP)   { scrollBy(screen.rows - 1); return; }
-                if (key == SDLK_PAGEDOWN) { scrollBy(1 - screen.rows); return; }
-                if (key == SDLK_HOME)     { scrollBy(int.max / 2); return; }
-                if (key == SDLK_END)      { scrollBy(-int.max / 2); return; }
+            // The terminal's own shortcuts.
+            if (ctrl && shift && !alt) {
+                if (key == 'c') { copy(false);          return; }
+                if (key == 'v') { pasteFrom(false);     return; }
+                if (key == 'f') { openSearch();         return; }
+                if (key == 'u') { startUnicodeInput();  return; }
+            }
+            if (shift && !ctrl && !alt) {
+                if (key == SDLK_INSERT) { pasteFrom(true); return; }
+                // Shift + PageUp/PageDown/Home/End move through the
+                // history; on the alternate grid they go to the program.
+                if (!screen.altScreen) {
+                    if (key == SDLK_PAGEUP)   { scrollBy(screen.rows - 1);  return; }
+                    if (key == SDLK_PAGEDOWN) { scrollBy(1 - screen.rows);  return; }
+                    if (key == SDLK_HOME)     { scrollBy(int.max / 2);      return; }
+                    if (key == SDLK_END)      { scrollBy(-int.max / 2);     return; }
+                }
             }
         }
 
-        const bytes = encodeKey(key, mod, screen.appCursor);
+        // Which encoding: the one the program asked for (kitty protocol,
+        // modifyOtherKeys) or the legacy one.
+        const bytes = encodeKey(KeyEvent(key, mod, e.down, e.repeat), screen.appCursor, screen.keyFlags, screen.modifyOtherKeys);
         if (bytes.length) {
-            scrollBy(-overlay.scroll);
+            if (e.down)
+                scrollBy(-overlay.scroll);     // typing returns to the end
             shell.send(bytes);
         }
+    }
+
+    void onText(string text) {
+        if (search.open) {
+            // While searching, typing goes to the search bar.
+            import std.conv : to;
+            search.query ~= text.to!dstring;
+            runSearch();
+            return;
+        }
+        if (unicodeInput) {
+            foreach (c; text)
+                if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))
+                    unicodeHex ~= c;
+            showUnicodeInput();
+            return;
+        }
+        // With Ctrl or left Alt held, the key event already sent it.
+        if (SDL_GetModState() & (MOD_CTRL | SDL_KMOD_LALT))
+            return;
+        // Under the kitty protocol's "all keys" mode, plain keys were sent
+        // as codes; only text from dead keys and input methods goes here.
+        if (keysReplaceText(screen.keyFlags) && text.length == 1 && text[0] < 0x80)
+            return;
+        scrollBy(-overlay.scroll);
+        shell.send(text);
+    }
+
+    /// Shows the input method's unfinished text at the cursor and tells
+    /// the input method where the cursor is, for its candidate window.
+    void setPreedit(string text) {
+        preedit = text;
+        overlay.preedit = text;
+        const density = SDL_GetWindowPixelDensity(window);
+        SDL_Rect area;
+        area.x = cast(int)((padding + screen.x * font.width) / density);
+        area.y = cast(int)((padding + screen.y * font.height) / density);
+        area.w = cast(int)(font.width / density);
+        area.h = cast(int)(font.height / density);
+        SDL_SetTextInputArea(window, &area, 0);
+        redraw = true;
+    }
+
+    void startUnicodeInput() {
+        unicodeInput = true;
+        unicodeHex = null;
+        showUnicodeInput();
+    }
+
+    void showUnicodeInput() {
+        overlay.preedit = unicodeInput ? "u" ~ unicodeHex : preedit;
+        redraw = true;
+    }
+
+    void onUnicodeKey(uint key) {
+        switch (key) {
+            case SDLK_ESCAPE:
+                unicodeInput = false;
+                break;
+            case SDLK_BACKSPACE:
+                if (unicodeHex.length)
+                    unicodeHex = unicodeHex[0 .. $ - 1];
+                break;
+            case SDLK_RETURN, SDLK_KP_ENTER, SDLK_SPACE: {
+                import std.conv : to;
+                import std.utf : encode, isValidDchar;
+                unicodeInput = false;
+                if (unicodeHex.length == 0 || unicodeHex.length > 6)
+                    break;
+                const code = cast(dchar) unicodeHex.to!uint(16);
+                if (!isValidDchar(code) || code < 0x20)
+                    break;
+                char[4] buf;
+                const n = encode(buf, code);
+                scrollBy(-overlay.scroll);
+                shell.send(buf[0 .. n].idup);
+                break;
+            }
+            default:
+                break;                         // digits arrive as text input
+        }
+        showUnicodeInput();
     }
 
     void openSearch() {
@@ -601,7 +696,7 @@ struct App {
             // less, man, vim: the wheel becomes arrow keys.
             if (screen.alternateScroll)
                 foreach (i; 0 .. lines > 0 ? lines : -lines)
-                    shell.send(encodeKey(lines > 0 ? SDLK_UP : SDLK_DOWN, 0, screen.appCursor));
+                    shell.send(encodeKey(KeyEvent(lines > 0 ? SDLK_UP : SDLK_DOWN), screen.appCursor));
         } else
             scrollBy(lines);
     }

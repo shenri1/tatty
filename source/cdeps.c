@@ -53,7 +53,6 @@ enum {
 #include <sys/wait.h>
 #include <unistd.h>
 
-
 static inline void tatty_reset_signals(void) {
   const int signals[] = {SIGHUP,  SIGINT,  SIGQUIT, SIGPIPE, SIGTERM,
                          SIGCHLD, SIGTSTP, SIGTTIN, SIGTTOU};
@@ -145,9 +144,13 @@ static inline int tatty_fc_is_color(FcPattern *p) {
 #include <hb-ft.h>
 #include <hb.h>
 
-
 enum {
   FONT_COLOR = FT_LOAD COLOR,
   FONT_HAS_COLOR = FT_FACE_FLAG_COLOR,
   FONT_IS_SCALABLE = FT_FACE_FLAG_SCALABLE,
+}
+
+enum {
+  MOD_GUI = SDL_KMOD_GUI,
+  WINDOW_TRANSPARENT = SDL_WINDOW_TRANSPARENT,
 }
