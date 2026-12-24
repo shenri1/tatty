@@ -577,7 +577,7 @@ struct Screen {
     }
 
     private void backTab(int n) pure nothrow @safe @nogc {
-        while (n-- > 0 && x > 0 ){
+        while (x > 0 && !tabs[x]){
             x--;
             while (x < 0 && !tabs[x])
                 x++;
@@ -721,8 +721,9 @@ struct Screen {
         const cw = cellWidth, ch = cellHeight;
         const pushed = pushedLines;
         this = Screen(cols, rows);
-        cellWidth = ch;
-        cellHeight = cw;
+        cellWidth = cw;
+        cellHeight = ch;
+        pushedLines = pushed;
         titleChanged = true;
     }
 

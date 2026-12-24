@@ -31,7 +31,7 @@ struct Font {
     private FcFontSet* fallbackSet;         // candidates, best first
     private FT_Face[] fallbackFaces;        // opened only when needed
     private int[dchar] fallbackFor;         // character -> candidate (-1: none)
-    private ind[dchar] colorFallbackFor;
+    private int[dchar] colorFallbackFor;
 
     private hb_font_t*[FT_Face] shapers;
     private hb_buffer_t* buffer;
@@ -70,6 +70,7 @@ struct Font {
         if (fallbackSet !is null)
             fallbackFaces = new FT_Face[fallbackSet.nfont];
 
+        buffer  = hb_buffer_create();
         // FreeType uses units of 1/64 pixel; ">> 6" divides by 64.
         auto regular = faces[Face.regular];
         const m = regular.size.metrics;
@@ -108,7 +109,7 @@ struct Font {
                 const h = face.available_sizes[i].height;
                 const bestH = face.available_sizes[best].height;
                 if ((h >= pixels && (bestH < pixels || h < bestH)) || (bestH < pixels && h > bestH))
-                    best = i
+                    best = i;
             }
             if (FT_Select_Size(face, best) == 0)
                 return face;
@@ -121,7 +122,7 @@ struct Font {
     /// so each character is searched for only once.
     private FT_Face fallback(dchar ch, bool color) {
         auto memory = color ? &colorFallbackFor : &fallbackFor;
-        if (auto known = char in *memory)
+        if (auto known = ch in *memory)
             return *known < 0 ? null : fallbackFaces[*known];
 
         int found = -1;
@@ -142,7 +143,7 @@ struct Font {
             if (found >= 0)
                 break;
         }
-        *(memory)[ch] = found;
+        (*memory)[ch] = found;
         return found < 0 ? null : fallbackFaces[found];
     }
 

@@ -34,7 +34,7 @@ int fail(string where) {
     return 1;
 }
 
-int main() 
+int main() {
     App app;
     return app.run();
 }

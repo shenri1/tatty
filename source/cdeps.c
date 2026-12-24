@@ -118,13 +118,13 @@ static inline FcFontSet *tatty_fc_sort(const char *spec) {
 
 static inline const char *tatty_fc_file(FcPattern *p) {
   FcChar8 *file = NULL;
-  FcPatternGetString(p, FC_FILE, 0, &file);
+  FcPatternGetInteger(p, FC_FILE, 0, &file);
   return (const char *)file;
 }
 
 static inline int tatty_fc_index(FcPattern *p) {
   int index = 0;
-  FcPatternGetString(p, FC_INDEX, 0, &index);
+  FcPatternGetInteger(p, FC_INDEX, 0, &index);
   return index;
 }
 
@@ -145,12 +145,12 @@ static inline int tatty_fc_is_color(FcPattern *p) {
 #include <hb.h>
 
 enum {
-  FONT_COLOR = FT_LOAD COLOR,
+  FONT_COLOR = FT_LOAD_COLOR,
   FONT_HAS_COLOR = FT_FACE_FLAG_COLOR,
   FONT_IS_SCALABLE = FT_FACE_FLAG_SCALABLE,
-}
+};
 
 enum {
   MOD_GUI = SDL_KMOD_GUI,
   WINDOW_TRANSPARENT = SDL_WINDOW_TRANSPARENT,
-}
+};
