@@ -577,10 +577,10 @@ struct Screen {
     }
 
     private void backTab(int n) pure nothrow @safe @nogc {
-        while (x > 0 && !tabs[x]){
+        while (n-- > 0 && x > 0) {
             x--;
-            while (x < 0 && !tabs[x])
-                x++;
+            while (x > 0 && !tabs[x])
+                x--;
         }
         pendingWrap = false;
     }
