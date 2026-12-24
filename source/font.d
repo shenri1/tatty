@@ -4,6 +4,13 @@ module font;
 import boxdraw : drawBoxChar;
 import cdeps;
 import std.string : fromStringz, toStringz;
+import width : charWidth;
+
+private bool isEmoji(dchar c) pure nothrow @safe @nogc {
+    if (c >= 0x1F000 && c <= 0x1FAFF)
+        return true;
+    return c >= 0x2300 && c<= 0x2BFF && charWidth(c) == 2;
+}
 
 /// The four styles a terminal needs.
 enum Face : ubyte { regular, bold, italic, boldItalic }
@@ -24,7 +31,11 @@ struct Font {
     private FcFontSet* fallbackSet;         // candidates, best first
     private FT_Face[] fallbackFaces;        // opened only when needed
     private int[dchar] fallbackFor;         // character -> candidate (-1: none)
+    private ind[dchar] colorFallbackFor;
 
+    private hb_font_t*[FT_Face] shapers;
+    private hb_buffer_t* buffer;
+    
     bool load(int sizeInPixels) {
         pixels = sizeInPixels;
         if (!FcInit() || FT_Init_FreeType(&library) != 0)
@@ -85,82 +96,143 @@ struct Font {
         FT_Face face;
         if (FT_New_Face(library, tatty_fc_file(pattern), tatty_fc_index(pattern), &face) != 0)
             return null;
-        if (FT_Set_Pixel_Sizes(face, 0, pixels) != 0) {
-            FT_Done_Face(face);
-            return null;
+        if (face.face_flags & FONT_IS_SCALABLE) {
+            if (FT_Set_Pixel_Sizes(face, 0, pixels) == 0)
+                return face;
+        } else if (face.num_fixed_sizes > 0) {
+            // Bitmap fonts (most color emoji fonts) come in fixed sizes:
+            // take the smallest one that is big enough; it is scaled
+            // down later. Without one, the biggest.
+            int best = 0;
+            foreach (i; 0 .. face.num_fixed_sizes) {
+                const h = face.available_sizes[i].height;
+                const bestH = face.available_sizes[best].height;
+                if ((h >= pixels && (bestH < pixels || h < bestH)) || (bestH < pixels && h > bestH))
+                    best = i
+            }
+            if (FT_Select_Size(face, best) == 0)
+                return face;
         }
-        return face;
+        FT_Done_Face(face);
+        return null;
     }
 
     /// The fallback font that has `ch`, or null. The answer is remembered,
     /// so each character is searched for only once.
-    private FT_Face fallback(dchar ch) {
-        if (auto known = ch in fallbackFor)
+    private FT_Face fallback(dchar ch, bool color) {
+        auto memory = color ? &colorFallbackFor : &fallbackFor;
+        if (auto known = char in *memory)
             return *known < 0 ? null : fallbackFaces[*known];
 
         int found = -1;
-        foreach (i; 0 .. fallbackSet is null ? 0 : fallbackSet.nfont) {
-            auto pattern = fallbackSet.fonts[i];
-            // Color fonts (emoji) need another kind of drawing: stage 1.
-            if (tatty_fc_is_color(pattern) || !tatty_fc_has_char(pattern, ch))
-                continue;
-            if (fallbackFaces[i] is null)
-                fallbackFaces[i] = open(pattern);
-            if (fallbackFaces[i] !is null) {
-                found = i;
-                break;
+        foreach (round; color ? [true, false] : [false]) {
+            foreach (i; 0 .. fallbackSet is null ? 0 : fallbackSet.nfont) {
+                auto pattern = fallbackSet.fonts[i];
+                if (round && !tatty_fc_is_color(pattern))
+                    continue;
+                if (!tatty_fc_has_char(pattern, ch))
+                    continue;
+                if (fallbackFaces[i] is null)
+                    fallbackFaces[i] = open(pattern);
+                if (fallbackFaces[i] !is null) {
+                    found = i;
+                    break;
+                }
             }
+            if (found >= 0)
+                break;
         }
-        fallbackFor[ch] = found;
+        *(memory)[ch] = found;
         return found < 0 ? null : fallbackFaces[found];
     }
 
-    /// Draws the character into a bitmap `cells` cells wide and one cell
-    /// tall (one byte per pixel: 0 is empty, 255 is full).
+    private hb_font_t* shaper(FT_Face face) {
+        if (auto s = face in shapers)
+            return *s;
+        auto s = hb_ft_font_create_referenced(face);
+        shapers[face] = s;
+        return s;
+    }
+
+    /// Draws `text` (a character, maybe followed by combining marks) into
+    /// a bitmap `cells` cells wide and one cell tall. Gray glyphs go into
+    /// `coverage` (one byte per pixel: 0 is empty, 255 is full). Returns
+    /// true when the glyph has colors of its own (an emoji); it then goes
+    /// into `color` instead, as RGBA (four bytes per pixel).
     bool rasterize(const(dchar)[] text, Face style, int cells, ubyte[] coverage, ubyte[] color) {
         coverage[] = 0;
-
+        if (text.length == 0)
+            return false;
+            
         // Lines, blocks and Powerline arrows are drawn by code.
         if (text.length == 1 && cells == 1 && drawBoxChar(text[0], coverage, width, height, lineThickness))
             return false;
-
-        // Combining marks are drawn at the same spot as the base letter:
-        // their shapes are designed to sit on top of the previous one.
+    
+        // Emoji want a color font; U+FE0F asks for the emoji look of the
+        // character before it.
+        bool wantColor = isEmoji(text[0]);
         foreach (ch; text)
-            drawOne(ch, style, cells, coverage);
-        return false;
-    }
+            if (ch == 0xFE0F)
+                wantColor = true;
 
-    private void drawOne(dchar ch, Face style, int cells, ubyte[] target) {
-        const w = width * cells;
+        // Chose the font by the first character
         auto face = faces[style];
         bool bold = fakeBold[style], italic = fakeItalic[style];
-        if (FT_Get_Char_Index(face, ch) == 0) {
-            // Missing in the main font: try the fallbacks. They rarely
-            // come in every style, so bold and italic are imitated.
-            if (auto other = fallback(ch)) {
+        if (wantColor || FT_Get_Char_Index(face, text[0]) == 0) {
+            if (auto other = fallback(text[0], wantColor)) {
                 face = other;
                 bold = style == Face.bold || style == Face.boldItalic;
                 italic = style == Face.italic || style == Face.boldItalic;
             }
         }
+        const colorFont  = (face.face_flags & FONT_HAS_COLOR) != 0;
 
-        if (FT_Load_Char(face, ch, FONT_DEFAULT) != 0)
-            return;
-        auto glyph = face.glyph;
-        if (bold)
-            FT_GlyphSlot_Embolden(glyph);
-        if (italic)
-            FT_GlyphSlot_Oblique(glyph);
-        if (FT_Render_Glyph(glyph, FT_RENDER_MODE_NORMAL) != 0)
-            return;
+        hb_buffer_clear_contents(buffer);
+        hb_buffer_add_utf32(buffer, cast(const(uint)*) text.ptr, cast(int) text.length, 0, cast(int) text.length);
+        hb_buffer_guess_segment_properties(buffer);
+        hb_shape(shaper(face), buffer, null, 0);
+        uint count;
+        auto infos = hb_buffer_get_glyph_infos(buffer, &count);
+        auto positions = hb_buffer_get_glyph_positions(buffer, &count);
 
+        const int flags = colorFont ? FONT_DEFAULT | FONT_COLOR : FONT_DEFAULT;
+        bool colored = false;
+        int pen = 0;
+        foreach (i; 0 .. count) {
+            if (FT_Load_Glyph(face, infos[i].codepoint, flags) != 0)
+                continue;
+            auto glyph = face.glyph;
+            if (!colorFont) {
+                if (bold)
+                    FT_GlyphSlot_Embolden(glyph);
+                if (italic)
+                    FT_GlyphSlot_Oblique(glyph);
+            }
+            if (FT_Render_Glyph(glyph, FT_RENDER_MODE_NORMAL) != 0)
+                continue;
+
+            const dx = (pen + positions[i].x_offset) >> 6;
+            const dy = positions[i].y_offset >> 6;
+            if (glyph.bitmap.pixel_mode == FT_PIXEL_MODE_BGRA)
+            {
+                drawColor(glyph, cells, color);
+                colored = true;
+            }
+            else
+                drawGray(glyph, cells, dx, dy, coverage);
+            pen += positions[i].x_advance;
+        }
+        return colored;
+    }
+
+    private void drawGray(FT_GlyphSlot glyph, int cells, int dx, int dy, ubyte[] target) {
+        const w = width * cells;
         const bmp = &glyph.bitmap;
-        int left = glyph.bitmap_left;
+        int left = glyph.bitmap_left + dx;
         if (cells > 1 && bmp.width < w && left + cast(int) bmp.width > w)
             left = (w - cast(int) bmp.width) / 2;
         foreach (int r; 0 .. cast(int) bmp.rows) {
-            const py = baseline - glyph.bitmap_top + r;
+            const py = baseline - glyph.bitmap_top - dy + r;
             if (py < 0 || py >= height)
                 continue;                     // clip what falls outside
 
@@ -174,7 +246,51 @@ struct Font {
         }
     }
 
+    /// Fits a color glyph (usually much bigger than a cell) into the
+    /// cells, keeping its proportions, by averaging blocks of pixels.
+    private void drawColor(FT_GlyphSlot glyph, int cells, ubyte[] target) {
+        target[] = 0;
+        const w = width * cells, h = height;
+        const bmp = &glyph.bitmap;
+        const bw = cast(int) bmp.width, bh = cast(int) bmp.rows;
+        if (bw == 0 || bh == 0)
+            return;
+        const scale = (cast(float) w / bw < cast(float) h / bh) ? cast(float) w / bw : cast(float) h / bh;
+        const ow = cast(int)(bw * scale), oh = cast(int)(bh * scale);
+        const ox = (w - ow) / 2, oy = (h - oh) / 2;
+
+        foreach (y; 0 .. oh)
+            foreach (x; 0 .. ow) {
+                // The source pixels that fall into this target pixel.
+                const sx0 = cast(int)(x / scale), sx1 = cast(int)((x + 1) / scale);
+                const sy0 = cast(int)(y / scale), sy1 = cast(int)((y + 1) / scale);
+                uint b, g, r, a, n;
+                foreach (sy; sy0 .. (sy1 > sy0 ? sy1 : sy0 + 1))
+                    foreach (sx; sx0 .. (sx1 > sx0 ? sx1 : sx0 + 1))
+                    {
+                        if (sx >= bw || sy >= bh)
+                            continue;
+                        const p = bmp.buffer + sy * bmp.pitch + sx * 4;
+                        b += p[0]; g += p[1]; r += p[2]; a += p[3];
+                        n++;
+                    }
+                if (n == 0 || a == 0)
+                    continue;
+                const t = ((oy + y) * w + ox + x) * 4;
+                target[t + 0] = cast(ubyte)(r * 255 / a);
+                target[t + 1] = cast(ubyte)(g * 255 / a);
+                target[t + 2] = cast(ubyte)(b * 255 / a);
+                target[t + 3] = cast(ubyte)(a / n);
+            }
+    }
+
     void unload() {
+        foreach (s; shapers)
+            hb_font_destroy(s);
+        shapers = null;
+        if (buffer !is null)
+            hb_buffer_destroy(buffer);
+        buffer = null;
         foreach (ref face; faces) {
             if (face !is null)
                 FT_Done_Face(face);
@@ -187,6 +303,7 @@ struct Font {
         }
         fallbackFaces = null;
         fallbackFor = null;
+        colorFallbackFor = null;
         if (fallbackSet !is null)
             FcFontSetDestroy(fallbackSet);
         fallbackSet = null;
