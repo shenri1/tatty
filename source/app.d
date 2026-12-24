@@ -1,4 +1,5 @@
-/// Wires the pieces together: window, shell, parser, screen and renderer.
+/// Wires the pieces together: window, shell, parser, screen and renderer,
+/// plus everything the mouse and the clipboard do.
 module app;
 
 import cdeps;
@@ -9,8 +10,9 @@ import mouse : Button, mouseReport, reportAlt, reportCtrl, reportShift;
 import parser : Parser;
 import pty : Pty;
 import reader : ShellReader;
-import renderer : Overlay, Renderer, Overlay, Renderer, padding, scrollbar;
+import renderer : Highlight, Overlay, Renderer, padding, scrollbar;
 import screen : MouseMode, Screen;
+import search : Search;
 import selection : SelectBy, Selection;
 import std.algorithm : min;
 import std.array : replace;
@@ -20,13 +22,15 @@ import std.string : fromStringz, toStringz;
 enum fontSize = 16;   // in pixels, at 100% display scale
 enum wheelLines = 3;  // lines scrolled per step of the mouse wheel
 enum uint selectionColor = 0x585B70;
+enum uint matchColor = 0x5A4A2A;         // search results
+enum uint currentMatchColor = 0xA6743A;  // the selected result
 
 int fail(string where) {
     stderr.writeln(where, ": ", SDL_GetError().fromStringz);
     return 1;
 }
 
-int main() {
+int main() 
     App app;
     return app.run();
 }
@@ -50,6 +54,7 @@ struct App {
 
     Overlay overlay;               // scroll position and what is drawn on top
     Selection selection;
+    Search search;
     bool hovering;                 // a link under the mouse, with Ctrl held
     Highlight hover;
     string hoverUrl;
@@ -171,7 +176,7 @@ struct App {
                 break;
         }
         afterParsing();
-        
+
         const now = SDL_GetTicks();
         const stillBehind = parsed < incoming.length;
         if (!screen.syncOutput)
@@ -189,6 +194,8 @@ struct App {
     }
 
     void afterParsing() {
+        // While looking at the history, new lines must not move the view:
+        // the view follows the text it is showing.
         if (screen.pushedLines != seenPushed) {
             if (overlay.scroll > 0)
                 scrollBy(cast(int)(screen.pushedLines - seenPushed));
@@ -197,6 +204,8 @@ struct App {
         if (overlay.scroll > screen.historySize)
             scrollBy(0);
 
+        // Switching between the main and alternate grids: the selection
+        // pointed at the other one.
         if (screen.altScreen != wasAltScreen) {
             wasAltScreen = screen.altScreen;
             selection.clear();
@@ -217,7 +226,7 @@ struct App {
                 SDL_FlashWindow(window, SDL_FLASH_BRIEFLY);
             screen.bell = false;
         }
-        if (screen.clipboardPending) {          // OSC 52 from a program
+        if (screen.clipboardPending) {
             const text = screen.clipboardText.toStringz;
             if (screen.clipboardPrimary)
                 SDL_SetPrimarySelectionText(text);
@@ -230,7 +239,7 @@ struct App {
 
     void handle(ref SDL_Event event) {
         if (event.type == wakeEvent)
-            return;                            // only wakes us; data comes in step()
+            return;
 
         switch (event.type) {
         case SDL_EVENT_QUIT:
@@ -243,7 +252,13 @@ struct App {
             break;
 
         case SDL_EVENT_TEXT_INPUT:
-            if (!(SDL_GetModState() & (MOD_CTRL | SDL_KMOD_LALT))) {
+            if (search.open) {
+                // While searching, typing goes to the search bar.
+                import std.conv : to;
+                search.query ~= event.text.text.fromStringz.to!dstring;
+                runSearch();
+            }
+            else if (!(SDL_GetModState() & (MOD_CTRL | SDL_KMOD_LALT))) {
                 scrollBy(-overlay.scroll);     // typing returns to the end
                 shell.send(event.text.text.fromStringz);
             }
@@ -319,6 +334,8 @@ struct App {
             shell.resize(cols, rows, widthPx, heightPx);
             selection.clear();
             scrollBy(-overlay.scroll);
+            if (search.open)
+                search.run(screen);            // the lines were rewrapped
             updateOverlay();
         }
         visible = true;
@@ -336,10 +353,16 @@ struct App {
         if (!e.down)
             return;
 
+        if (search.open) {
+            onSearchKey(key, shift);
+            return;
+        }
+
         // The terminal's own shortcuts.
         if (ctrl && shift && !alt) {
             if (key == 'c') { copy(false); return; }
             if (key == 'v') { pasteFrom(false); return; }
+            if (key == 'f') { openSearch(); return; }
         }
         if (shift && !ctrl && !alt) {
             if (key == SDLK_INSERT) { pasteFrom(true); return; }
@@ -358,6 +381,49 @@ struct App {
             scrollBy(-overlay.scroll);
             shell.send(bytes);
         }
+    }
+
+    void openSearch() {
+        search.open = true;
+        runSearch();
+    }
+
+    void onSearchKey(uint key, bool shift) {
+        switch (key) {
+            case SDLK_ESCAPE:
+                search = Search.init;          // close and forget
+                updateOverlay();
+                break;
+            case SDLK_RETURN, SDLK_KP_ENTER:
+                search.next(!shift);           // Enter goes up, Shift+Enter down
+                showCurrentMatch();
+                break;
+            case SDLK_BACKSPACE:
+                if (search.query.length) {
+                    search.query = search.query[0 .. $ - 1];
+                    runSearch();
+                }
+                break;
+            default:
+                break;                         // letters arrive as text input
+        }
+    }
+
+    void runSearch() {
+        search.run(screen);
+        showCurrentMatch();
+    }
+
+    void showCurrentMatch() {
+        if (search.current >= 0) {
+            const index = screen.indexOf(search.matches[search.current].startId);
+            if (index >= 0) {
+                const topIndex = cast(long) index - screen.rows / 2;
+                const wanted = cast(long) screen.lineCount - screen.rows - topIndex;
+                scrollBy(cast(int)(wanted - overlay.scroll));
+            }
+        }
+        updateOverlay();
     }
 
     /// Mouse position to a cell. Mouse coordinates are in window units;
@@ -421,7 +487,7 @@ struct App {
             return;
         }
 
-        if (b == Button.middle) {                // paste what was selected last
+        if (b == Button.middle) {               // paste what was selected last
             pasteFrom(true);
             return;
         }
@@ -567,7 +633,6 @@ struct App {
             const id = screen.idOf(index);
             const cell = screen.cellAt(index, col);
             if (cell.link) {
-                // An OSC 8 link: underline its cells on this line.
                 int a = col, b = col;
                 while (a > 0 && screen.cellAt(index, a - 1).link == cell.link)
                     a--;
@@ -603,6 +668,8 @@ struct App {
         if (target < 0) target = 0;
         if (target != overlay.scroll) {
             overlay.scroll = cast(int) target;
+            if (search.open)
+                updateOverlay();               // other matches came into view
             overlay.version_++;
             redraw = true;
         }
@@ -612,6 +679,14 @@ struct App {
     /// changed, and asks for a new frame.
     void updateOverlay() {
         overlay.highlights = null;
+        overlay.bar = null;
+        if (search.open) {
+            // Only the matches on the lines being shown.
+            const top = screen.lineCount - screen.rows - overlay.scroll;
+            overlay.highlights ~= search.highlights(screen.idOf(top),
+                screen.idOf(top + screen.rows - 1), matchColor, currentMatchColor);
+            overlay.bar = search.bar();
+        }
         if (selection.active)
             overlay.highlights ~= selection.range(screen, selectionColor);
         if (hovering)
