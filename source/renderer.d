@@ -77,8 +77,7 @@ void main() {
     {
         vec4 t = texture(colorAtlas, v_uv);
         color = vec4(t.rgb, t.a * v_color.a);
-    }
-    else
+    } else
         color = vec4(v_color.rgb, v_color.a * texture(atlas, v_uv).r);
 } `;
 
@@ -660,8 +659,7 @@ struct Renderer {
             rect(extras, px, py + h - 1, w, 1, color, f);
             rect(extras, px, py, 1, h, color, f);
             rect(extras, px + w - 1, py, 1, h, color, f);
-        }
-        else if (s.cursorShape == CursorShape.underline)
+        } else if (s.cursorShape == CursorShape.underline)
             rect(extras, px, py + h - t, w, t, color, f);
         else if (s.cursorShape == CursorShape.bar)
             rect(extras, px, py, t, h, color, f);

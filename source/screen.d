@@ -332,8 +332,7 @@ struct Screen {
              current ~= line.cells;
              foreach (k; line.cells.length .. cols)
                  current ~= Cell.init;
-         }
-         else {
+         } else {
              current ~= trimmed(line.cells);
              logical ~= current;
              current = null;
@@ -509,8 +508,7 @@ struct Screen {
         if (cells[col].has(Attr.wide) && col + 1 < cols) {
             cells[col] = blank();
             cells[col + 1] = blank();
-        }
-        else if (cells[col].has(Attr.wideTail) && col > 0) {
+        } else if (cells[col].has(Attr.wideTail) && col > 0) {
             cells[col - 1] = blank();
             cells[col] = blank();
         }
@@ -1059,8 +1057,7 @@ struct Screen {
                 {
                     pen.underline = cast(Underline) clampTo(a.params[i + 1], 0, 5);
                     i++;
-                }
-                else
+                } else
                     pen.underline = Underline.single;
                 break;
             case 5, 6: pen.attrs |= Attr.blink; break;
@@ -1183,8 +1180,7 @@ struct Screen {
                 continue;
             if (parts[i + 1] == "?")
                 response ~= text("\x1b]4;", n, ";", colorSpec(palette[n]), "\x1b\\");
-            else
-            {
+            else {
                 uint c;
                 if (parseColor(parts[i + 1], c))
                     palette[n] = c;

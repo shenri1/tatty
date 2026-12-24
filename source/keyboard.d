@@ -84,8 +84,7 @@ string encodeKey(uint key, uint mods, bool appCursor) pure nothrow @safe {
             case '/', '-', '7': return prefix ~ "\x1f";
             default:            break;
         }
-    }
-    else if (alt && key > ' ' && key < 127) {
+    } else if (alt && key > ' ' && key < 127) {
         // Alt+x is sent as ESC followed by x.
         const c = letter && shift ? key - 'a' + 'A' : key;
         return "\x1b" ~ cast(char) c;

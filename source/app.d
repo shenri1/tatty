@@ -4,17 +4,22 @@ module app;
 import cdeps;
 import font : Font;
 import keyboard : encodeKey;
+import links : findUrl;
+import mouse : Button, mouseReport, reportAlt, reportCtrl, reportShift;
 import parser : Parser;
 import pty : Pty;
 import reader : ShellReader;
-import renderer : Overlay, Renderer;
-import screen : Screen;
+import renderer : Overlay, Renderer, Overlay, Renderer, padding, scrollbar;
+import screen : MouseMode, Screen;
+import selection : SelectBy, Selection;
 import std.algorithm : min;
+import std.array : replace;
 import std.stdio : stderr;
 import std.string : fromStringz, toStringz;
 
 enum fontSize = 16;   // in pixels, at 100% display scale
 enum wheelLines = 3;  // lines scrolled per step of the mouse wheel
+enum uint selectionColor = 0x585B70;
 
 int fail(string where) {
     stderr.writeln(where, ": ", SDL_GetError().fromStringz);
@@ -22,41 +27,102 @@ int fail(string where) {
 }
 
 int main() {
-    SDL_SetHint("SDL_VIDEO_DRIVER", "wayland,x11");
-    if (!SDL_Init(SDL_INIT_VIDEO))
-        return fail("SDL_Init");
-    scope (exit) SDL_Quit();
+    App app;
+    return app.run();
+}
 
-    // Our own event type: the reader thread uses it to wake us up.
-    const wakeEvent = SDL_RegisterEvents(1);
-    if (wakeEvent == 0)
-        return fail("SDL_RegisterEvents");
-
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-
-    auto window = SDL_CreateWindow("tatty", 900, 560,
-        WINDOW_OPENGL | WINDOW_RESIZABLE | WINDOW_HIGH_DPI);
-    if (window is null)
-        return fail("SDL_CreateWindow");
-    scope (exit) SDL_DestroyWindow(window);
-
-    auto context = SDL_GL_CreateContext(window);
-    if (context is null)
-        return fail("SDL_GL_CreateContext");
-    scope (exit) SDL_GL_DestroyContext(context);
-    SDL_GL_SetSwapInterval(1);          // sync with the monitor (vsync)
-
+/// All the state of the running terminal. A struct with methods instead
+/// of one long `main`: each kind of event gets a method of its own.
+struct App {
+    SDL_Window* window;
+    uint wakeEvent;
     Renderer renderer;
-    if (!renderer.setup())
-        return fail("OpenGL");
-
-    // The font follows the display scale (125%, 150%, 200%...).
     Font font;
-    scope (exit) font.unload();
     float scale = 0;
     int widthPx, heightPx;
+
+    Screen screen;
+    Parser parser;
+    Pty shell;
+    ShellReader reader;
+    ubyte[] incoming;              // bytes received but not parsed yet
+    size_t parsed;                 // how many of them were already parsed
+
+    Overlay overlay;               // scroll position and what is drawn on top
+    Selection selection;
+    bool hovering;                 // a link under the mouse, with Ctrl held
+    Highlight hover;
+    string hoverUrl;
+
+    bool running = true, redraw = true, visible = true, focused = true;
+    ulong lastDraw, syncSince, seenPushed;
+    bool wasAltScreen;
+    float wheel = 0;               // wheel movement not yet turned into lines
+    float mouseX = 0, mouseY = 0;  // last position, in window coordinates
+    Button pressed = Button.none;  // button held down, for mouse reports
+    int lastReportCol = -1, lastReportRow = -1;
+    bool draggingScrollbar;
+    SDL_Cursor* textCursor, linkCursor;
+
+    int run() {
+        SDL_SetHint("SDL_VIDEO_DRIVER", "wayland,x11");
+        if (!SDL_Init(SDL_INIT_VIDEO))
+            return fail("SDL_Init");
+        scope (exit) SDL_Quit();
+
+        // Our own event type: the reader thread uses it to wake us up.
+        wakeEvent = SDL_RegisterEvents(1);
+        if (wakeEvent == 0)
+            return fail("SDL_RegisterEvents");
+
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+
+        window = SDL_CreateWindow("tatty", 900, 560,
+            WINDOW_OPENGL | WINDOW_RESIZABLE | WINDOW_HIGH_DPI);
+        if (window is null)
+            return fail("SDL_CreateWindow");
+        scope (exit) SDL_DestroyWindow(window);
+
+        auto context = SDL_GL_CreateContext(window);
+        if (context is null)
+            return fail("SDL_GL_CreateContext");
+        scope (exit) SDL_GL_DestroyContext(context);
+        SDL_GL_SetSwapInterval(1);          // sync with the monitor (vsync)
+
+        if (!renderer.setup())
+            return fail("OpenGL");
+
+        scope (exit) font.unload();
+        if (!loadFont()) {
+            stderr.writeln("could not open a monospace font");
+            return 1;
+        }
+
+        int cols, rows;
+        SDL_GetWindowSizeInPixels(window, &widthPx, &heightPx);
+        Renderer.grid(widthPx, heightPx, font, cols, rows);
+        screen = Screen(cols, rows);
+        screen.cellWidth = font.width;
+        screen.cellHeight = font.height;
+
+        if (!shell.spawn(cols, rows)) {
+            stderr.writeln("could not create the pseudo-terminal");
+            return 1;
+        }
+        scope (exit) shell.hangUp();
+        reader = new ShellReader(shell.handle, wakeEvent);
+
+        textCursor = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_TEXT);
+        linkCursor = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
+        SDL_SetCursor(textCursor);
+        SDL_StartTextInput(window);
+
+        while (running)
+            step();
+        return 0;
+    }
 
     bool loadFont() {
         float current = SDL_GetWindowDisplayScale(window);
@@ -70,172 +136,27 @@ int main() {
         return font.load(cast(int)(fontSize * scale + 0.5f));
     }
 
-    if (!loadFont()) {
-        stderr.writeln("could not open a monospace font");
-        return 1;
-    }
-
-    int cols, rows;
-    SDL_GetWindowSizeInPixels(window, &widthPx, &heightPx);
-    Renderer.grid(widthPx, heightPx, font, cols, rows);
-
-    auto screen = Screen(cols, rows);
-    screen.cellWidth = font.width;
-    screen.cellHeight = font.height;
-    Parser parser;
-    Pty shell;
-    if (!shell.spawn(cols, rows)) {
-        stderr.writeln("could not create the pseudo-terminal");
-        return 1;
-    }
-    scope (exit) shell.hangUp();
-
-    auto reader = new ShellReader(shell.handle, wakeEvent);
-
-    SDL_StartTextInput(window);
-
-    ubyte[] incoming;         // bytes received but not parsed yet
-    size_t parsed;            // how many of them were already parsed
-    bool running = true;
-    bool redraw = true;
-    bool visible = true;      // false while the window is hidden or minimized
-    bool focused = true;
-    ulong lastDraw = 0;       // in milliseconds
-    Overlay overlay;          // scroll position and what is drawn on top
-    ulong seenPushed = 0;     // history lines already accounted for
-    float wheel = 0;          // wheel movement not yet turned into lines
-    ulong syncSince = 0;      // when the program started a synchronized update
-
-    void scrollBy(int lines) {
-        int target = overlay.scroll + lines;
-        const max = cast(int) screen.historySize;
-        if (target > max) target = max;
-        if (target < 0) target = 0;
-        if (target != overlay.scroll) {
-            overlay.scroll = target;
-            overlay.version_++;
-            redraw = true;
-        }
-    }
-
-    while (running) {
+    void step() {
         if (parsed == incoming.length) {
             incoming.length = 0;
             parsed = 0;
-            if (reader.take(incoming))
-                break;                     // the shell has exited
+            if (reader.take(incoming)) {
+                running = false;           // the shell has exited
+                return;
+            }
         }
 
-        const behind = parsed < incoming.length;
         SDL_Event event;
         bool got;
-        if (behind)
+        if (parsed < incoming.length)
             got = SDL_WaitEventTimeout(&event, 0);
         else if (shell.hasPending || (redraw && screen.syncOutput))
             got = SDL_WaitEventTimeout(&event, 10);
         else
             got = SDL_WaitEvent(&event);
-
         if (got) {
-            do {
-                if (event.type == wakeEvent)
-                    continue;          // only wakes us; data is taken below
-
-                switch (event.type) {
-                case SDL_EVENT_QUIT:
-                    running = false;
-                    break;
-
-                case SDL_EVENT_KEY_DOWN: {
-                    const key = event.key.key;
-                    const mod = event.key.mod;
-                    const shiftOnly = (mod & MOD_SHIFT) && !(mod & (MOD_CTRL | MOD_ALT));
-                    if (shiftOnly && !screen.altScreen) {
-                        if (key == SDLK_PAGEUP)   { scrollBy(screen.rows - 1); break; }
-                        if (key == SDLK_PAGEDOWN) { scrollBy(1 - screen.rows); break; }
-                        if (key == SDLK_HOME)     { scrollBy(int.max / 2); break; }
-                        if (key == SDLK_END)      { scrollBy(-int.max / 2); break; }
-                    }
-                    const bytes = encodeKey(key, event.key.mod, screen.appCursor);
-                    if (bytes.length) {
-                        scrollBy(-overlay.scroll);     // typing returns to the end
-                        shell.send(bytes);
-                    }
-                    break;
-                }
-
-                case SDL_EVENT_TEXT_INPUT:
-                    if (!(SDL_GetModState() & (MOD_CTRL | SDL_KMOD_LALT))) {
-                        scrollBy(-overlay.scroll);
-                        shell.send(event.text.text.fromStringz);
-                    }
-                    break;
-
-                case SDL_EVENT_MOUSE_WHEEL: {
-                    // Touchpads send small fractions: add them up.
-                    wheel += event.wheel.y * wheelLines;
-                    const lines = cast(int) wheel;
-                    wheel -= lines;
-                    if (lines == 0)
-                        break;
-                    if (screen.altScreen) {
-                        // less, man, vim: the wheel becomes arrow keys.
-                        if (screen.alternateScroll)
-                            foreach (i; 0 .. lines > 0 ? lines : -lines)
-                                shell.send(encodeKey(lines > 0 ? SDLK_UP : SDLK_DOWN,
-                                                     0, screen.appCursor));
-                    }
-                    else
-                        scrollBy(lines);
-                    break;
-                }
-
-                case SDL_EVENT_WINDOW_EXPOSED:
-                    visible = true;
-                    redraw = true;
-                    break;
-
-                case SDL_EVENT_WINDOW_FOCUS_GAINED:
-                case SDL_EVENT_WINDOW_FOCUS_LOST:
-                    focused = event.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
-                    if (screen.focusReporting)     // vim, tmux... asked for it
-                        shell.send(focused ? "\x1b[I" : "\x1b[O");
-                    redraw = true;
-                    break;
-
-                // Drawing a hidden window can block on Wayland: skip it.
-                case SDL_EVENT_WINDOW_OCCLUDED:
-                case SDL_EVENT_WINDOW_HIDDEN:
-                case SDL_EVENT_WINDOW_MINIMIZED:
-                    visible = false;
-                    break;
-
-                case SDL_EVENT_WINDOW_SHOWN:
-                case SDL_EVENT_WINDOW_RESTORED:
-                    visible = true;
-                    redraw = true;
-                    break;
-
-                case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
-                case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
-                    if (!loadFont())
-                        return fail("font");
-                    screen.cellWidth = font.width;
-                    screen.cellHeight = font.height;
-                    SDL_GetWindowSizeInPixels(window, &widthPx, &heightPx);
-                    Renderer.grid(widthPx, heightPx, font, cols, rows);
-                    if (cols != screen.cols || rows != screen.rows) {
-                        screen.resize(cols, rows);
-                        shell.resize(cols, rows, widthPx, heightPx);
-                    }
-                    visible = true;
-                    redraw = true;
-                    break;
-
-                default:
-                    break;
-                }
-            }
+            do
+                handle(event);
             while (SDL_PollEvent(&event));
         }
 
@@ -249,7 +170,25 @@ int main() {
             if (SDL_GetTicks() >= deadline)
                 break;
         }
+        afterParsing();
+        
+        const now = SDL_GetTicks();
+        const stillBehind = parsed < incoming.length;
+        if (!screen.syncOutput)
+            syncSince = 0;
+        else if (syncSince == 0)
+            syncSince = now;
+        const holding = screen.syncOutput && now - syncSince < 150;
+        if (redraw && visible && running && !holding
+            && (!stillBehind || now - lastDraw >= 16)) {
+            renderer.draw(screen, font, widthPx, heightPx, focused, overlay);
+            SDL_GL_SwapWindow(window);
+            redraw = false;
+            lastDraw = now;
+        }
+    }
 
+    void afterParsing() {
         if (screen.pushedLines != seenPushed) {
             if (overlay.scroll > 0)
                 scrollBy(cast(int)(screen.pushedLines - seenPushed));
@@ -257,6 +196,12 @@ int main() {
         }
         if (overlay.scroll > screen.historySize)
             scrollBy(0);
+
+        if (screen.altScreen != wasAltScreen) {
+            wasAltScreen = screen.altScreen;
+            selection.clear();
+            updateOverlay();
+        }
 
         if (screen.response.length > 0) {
             shell.send(screen.response);
@@ -272,20 +217,490 @@ int main() {
                 SDL_FlashWindow(window, SDL_FLASH_BRIEFLY);
             screen.bell = false;
         }
-
-        const now = SDL_GetTicks();
-        const stillBehind = parsed < incoming.length;
-        if (!screen.syncOutput)
-            syncSince = 0;
-        else if (syncSince == 0)
-            syncSince = now;
-        const holding = screen.syncOutput && now - syncSince < 150;
-        if (redraw && visible && running && !holding && (!stillBehind || now - lastDraw >= 16)) {
-            renderer.draw(screen, font, widthPx, heightPx, focused, overlay);
-            SDL_GL_SwapWindow(window);
-            redraw = false;
-            lastDraw = now;
+        if (screen.clipboardPending) {          // OSC 52 from a program
+            const text = screen.clipboardText.toStringz;
+            if (screen.clipboardPrimary)
+                SDL_SetPrimarySelectionText(text);
+            else
+                SDL_SetClipboardText(text);
+            screen.clipboardPending = false;
+            screen.clipboardText = null;
         }
     }
-    return 0;
+
+    void handle(ref SDL_Event event) {
+        if (event.type == wakeEvent)
+            return;                            // only wakes us; data comes in step()
+
+        switch (event.type) {
+        case SDL_EVENT_QUIT:
+            running = false;
+            break;
+
+        case SDL_EVENT_KEY_DOWN:
+        case SDL_EVENT_KEY_UP:
+            onKey(event.key);
+            break;
+
+        case SDL_EVENT_TEXT_INPUT:
+            if (!(SDL_GetModState() & (MOD_CTRL | SDL_KMOD_LALT))) {
+                scrollBy(-overlay.scroll);     // typing returns to the end
+                shell.send(event.text.text.fromStringz);
+            }
+            break;
+
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            onButton(event.button);
+            break;
+
+        case SDL_EVENT_MOUSE_MOTION:
+            onMotion(event.motion);
+            break;
+
+        case SDL_EVENT_MOUSE_WHEEL:
+            onWheel(event.wheel);
+            break;
+
+        case SDL_EVENT_DROP_FILE:              // a file dropped on the window
+            if (event.drop.data !is null)
+                paste(shellQuote(event.drop.data.fromStringz.idup) ~ " ", false);
+            break;
+
+        case SDL_EVENT_WINDOW_EXPOSED:
+            visible = true;
+            redraw = true;
+            break;
+
+        case SDL_EVENT_WINDOW_FOCUS_GAINED:
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+            focused = event.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
+            if (screen.focusReporting)         // vim, tmux... asked for it
+                shell.send(focused ? "\x1b[I" : "\x1b[O");
+            redraw = true;
+            break;
+
+        // Drawing a hidden window can block on Wayland: skip it.
+        case SDL_EVENT_WINDOW_OCCLUDED:
+        case SDL_EVENT_WINDOW_HIDDEN:
+        case SDL_EVENT_WINDOW_MINIMIZED:
+            visible = false;
+            break;
+
+        case SDL_EVENT_WINDOW_SHOWN:
+        case SDL_EVENT_WINDOW_RESTORED:
+            visible = true;
+            redraw = true;
+            break;
+
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+        case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+            onResize();
+            break;
+
+        default:
+            break;
+        }
+    }
+
+    void onResize() {
+        if (!loadFont()) {
+            stderr.writeln("could not reload the font");
+            running = false;
+            return;
+        }
+        screen.cellWidth = font.width;
+        screen.cellHeight = font.height;
+        SDL_GetWindowSizeInPixels(window, &widthPx, &heightPx);
+        int cols, rows;
+        Renderer.grid(widthPx, heightPx, font, cols, rows);
+        if (cols != screen.cols || rows != screen.rows) {
+            screen.resize(cols, rows);
+            shell.resize(cols, rows, widthPx, heightPx);
+            selection.clear();
+            scrollBy(-overlay.scroll);
+            updateOverlay();
+        }
+        visible = true;
+        redraw = true;
+    }
+
+    void onKey(const ref SDL_KeyboardEvent e) {
+        const key = e.key, mod = e.mod;
+        const ctrl = (mod & MOD_CTRL) != 0, shift = (mod & MOD_SHIFT) != 0;
+        const alt = (mod & MOD_ALT) != 0;
+
+        // Ctrl shows which text can be clicked: check again on every change.
+        if (key == SDLK_LCTRL || key == SDLK_RCTRL)
+            updateHover();
+        if (!e.down)
+            return;
+
+        // The terminal's own shortcuts.
+        if (ctrl && shift && !alt) {
+            if (key == 'c') { copy(false); return; }
+            if (key == 'v') { pasteFrom(false); return; }
+        }
+        if (shift && !ctrl && !alt) {
+            if (key == SDLK_INSERT) { pasteFrom(true); return; }
+            // Shift + PageUp/PageDown/Home/End move through the history;
+            // on the alternate grid they go to the program.
+            if (!screen.altScreen) {
+                if (key == SDLK_PAGEUP)   { scrollBy(screen.rows - 1); return; }
+                if (key == SDLK_PAGEDOWN) { scrollBy(1 - screen.rows); return; }
+                if (key == SDLK_HOME)     { scrollBy(int.max / 2); return; }
+                if (key == SDLK_END)      { scrollBy(-int.max / 2); return; }
+            }
+        }
+
+        const bytes = encodeKey(key, mod, screen.appCursor);
+        if (bytes.length) {
+            scrollBy(-overlay.scroll);
+            shell.send(bytes);
+        }
+    }
+
+    /// Mouse position to a cell. Mouse coordinates are in window units;
+    /// on HiDPI screens there are more pixels than units.
+    void cellAt(float mx, float my, out int col, out int row) {
+        const density = SDL_GetWindowPixelDensity(window);
+        col = cast(int)((mx * density - padding) / font.width);
+        row = cast(int)((my * density - padding) / font.height);
+        if (col < 0) col = 0;
+        if (row < 0) row = 0;
+        if (col >= screen.cols) col = screen.cols - 1;
+        if (row >= screen.rows) row = screen.rows - 1;
+    }
+
+    /// The line index (history included) of a row on the screen.
+    size_t indexOfRow(int row) {
+        return screen.lineCount - screen.rows - overlay.scroll + row;
+    }
+
+    /// The program gets the mouse, unless Shift is held: then the mouse
+    /// selects text as usual, even inside vim or tmux.
+    bool reportingMouse() {
+        return screen.mouseMode != MouseMode.none && !(SDL_GetModState() & MOD_SHIFT);
+    }
+
+    int reportModifiers() {
+        const mod = SDL_GetModState();
+        return ((mod & MOD_SHIFT) ? reportShift : 0) | ((mod & MOD_ALT) ? reportAlt : 0)
+             | ((mod & MOD_CTRL) ? reportCtrl : 0);
+    }
+
+    void report(Button b, int col, int row, bool press, bool motion) {
+        const r = mouseReport(b, col, row, press, motion, reportModifiers, screen.mouseSgr);
+        if (r.length)
+            shell.send(r);
+    }
+
+    void onButton(const ref SDL_MouseButtonEvent e) {
+        mouseX = e.x;
+        mouseY = e.y;
+        int col, row;
+        cellAt(e.x, e.y, col, row);
+        const b = e.button == SDL_BUTTON_LEFT ? Button.left
+                : e.button == SDL_BUTTON_MIDDLE ? Button.middle
+                : e.button == SDL_BUTTON_RIGHT ? Button.right : Button.none;
+        if (b == Button.none)
+            return;
+
+        if (reportingMouse && !draggingScrollbar) {
+            report(b, col, row, e.down, false);
+            pressed = e.down ? b : Button.none;
+            lastReportCol = col;
+            lastReportRow = row;
+            return;
+        }
+
+        if (!e.down) {
+            if (b == Button.left)
+                finishSelection();
+            draggingScrollbar = false;
+            return;
+        }
+
+        if (b == Button.middle) {                // paste what was selected last
+            pasteFrom(true);
+            return;
+        }
+        if (b != Button.left)
+            return;
+
+        // The scrollbar, at the right edge, can be dragged.
+        const density = SDL_GetWindowPixelDensity(window);
+        const sb = scrollbar(screen, overlay.scroll, widthPx, heightPx);
+        if (sb.visible && e.x * density >= sb.x - 2) {
+            draggingScrollbar = true;
+            dragScrollbar(e.y * density);
+            return;
+        }
+
+        // Ctrl+click opens links.
+        if (SDL_GetModState() & MOD_CTRL) {
+            updateHover();
+            if (hovering && hoverUrl.length) {
+                SDL_OpenURL(hoverUrl.toStringz);
+                return;
+            }
+        }
+
+        // 1 click: characters, 2: words, 3: lines. Ctrl+Alt: a rectangle.
+        const by = e.clicks >= 3 ? SelectBy.lines
+                 : e.clicks == 2 ? SelectBy.words : SelectBy.chars;
+        const mod = SDL_GetModState();
+        const rectangular = (mod & MOD_CTRL) && (mod & MOD_ALT);
+        selection.start(screen, indexOfRow(row), col, by, rectangular != 0);
+        updateOverlay();
+    }
+
+    void finishSelection() {
+        if (!selection.dragging)
+            return;
+        selection.dragging = false;
+        const text = selection.text(screen);
+        if (selection.by == SelectBy.chars && !selection.rectangular && text.length <= 1) {
+            // A simple click selects nothing.
+            const r = selection.range(screen, 0);
+            if (r.startId == r.endId && r.startCol == r.endCol) {
+                selection.clear();
+                updateOverlay();
+                return;
+            }
+        }
+        // On Linux, selecting is copying to the "primary selection",
+        // which the middle button pastes.
+        if (text.length)
+            SDL_SetPrimarySelectionText(text.toStringz);
+    }
+
+    void onMotion(const ref SDL_MouseMotionEvent e) {
+        mouseX = e.x;
+        mouseY = e.y;
+        int col, row;
+        cellAt(e.x, e.y, col, row);
+
+        if (draggingScrollbar) {
+            dragScrollbar(e.y * SDL_GetWindowPixelDensity(window));
+            return;
+        }
+
+        if (reportingMouse) {
+            // Moves are reported only when the program asked for them and
+            // only when the mouse reaches another cell.
+            const dragging = pressed != Button.none;
+            const wanted = screen.mouseMode == MouseMode.motion
+                        || (screen.mouseMode == MouseMode.drag && dragging);
+            if (wanted && (col != lastReportCol || row != lastReportRow)) {
+                report(dragging ? pressed : Button.none, col, row, true, true);
+                lastReportCol = col;
+                lastReportRow = row;
+            }
+            return;
+        }
+
+        if (selection.dragging) {
+            // Dragging past the top or bottom edge scrolls the history.
+            const density = SDL_GetWindowPixelDensity(window);
+            if (e.y * density < padding)
+                scrollBy(1);
+            else if (e.y * density > heightPx - padding)
+                scrollBy(-1);
+            selection.extend(screen, indexOfRow(row), col);
+            updateOverlay();
+        }
+        updateHover();
+    }
+
+    void onWheel(const ref SDL_MouseWheelEvent e) {
+        // Touchpads send small fractions: add them up.
+        wheel += e.y;
+        const steps = cast(int) wheel;
+        wheel -= steps;
+        if (steps == 0)
+            return;
+
+        if (reportingMouse) {
+            // Programs get one report per step of the wheel.
+            int col, row;
+            cellAt(e.mouse_x, e.mouse_y, col, row);
+            foreach (i; 0 .. steps > 0 ? steps : -steps)
+                report(steps > 0 ? Button.wheelUp : Button.wheelDown, col, row, true, false);
+            return;
+        }
+
+        const lines = steps * wheelLines;
+        if (screen.altScreen) {
+            // less, man, vim: the wheel becomes arrow keys.
+            if (screen.alternateScroll)
+                foreach (i; 0 .. lines > 0 ? lines : -lines)
+                    shell.send(encodeKey(lines > 0 ? SDLK_UP : SDLK_DOWN, 0, screen.appCursor));
+        } else
+            scrollBy(lines);
+    }
+
+    void dragScrollbar(float py) {
+        const sb = scrollbar(screen, overlay.scroll, widthPx, heightPx);
+        const total = cast(int) screen.lineCount;
+        const usable = sb.trackHeight - sb.thumbHeight;
+        if (usable <= 0)
+            return;
+        // Where the middle of the thumb should be, as a line index.
+        const fraction = (py - sb.trackTop - sb.thumbHeight / 2.0f) / usable;
+        int topIndex = cast(int)(fraction * (total - screen.rows));
+        if (topIndex < 0) topIndex = 0;
+        const wanted = total - screen.rows - topIndex;
+        scrollBy(wanted - overlay.scroll);
+    }
+
+    /// With Ctrl held, a link under the mouse is underlined and the
+    /// pointer becomes a hand.
+    void updateHover() {
+        bool found;
+        Highlight h;
+        string url;
+        if ((SDL_GetModState() & MOD_CTRL) && !reportingMouse) {
+            int col, row;
+            cellAt(mouseX, mouseY, col, row);
+            const index = indexOfRow(row);
+            const id = screen.idOf(index);
+            const cell = screen.cellAt(index, col);
+            if (cell.link) {
+                // An OSC 8 link: underline its cells on this line.
+                int a = col, b = col;
+                while (a > 0 && screen.cellAt(index, a - 1).link == cell.link)
+                    a--;
+                while (b + 1 < screen.cols && screen.cellAt(index, b + 1).link == cell.link)
+                    b++;
+                url = screen.linkOf(cell);
+                h = Highlight(id, a, id, b, false, 0, true);
+                found = true;
+            } else {
+                int a, b;
+                url = findUrl(screen, index, col, a, b);
+                if (url.length) {
+                    h = Highlight(id, a, id, b, false, 0, true);
+                    found = true;
+                }
+            }
+        }
+
+        if (found != hovering || (found && (h != hover))) {
+            hovering = found;
+            hover = h;
+            hoverUrl = url;
+            SDL_SetCursor(found ? linkCursor : textCursor);
+            updateOverlay();
+        }
+    }
+
+    /// Scrolls the view by `lines` (positive: back into the history).
+    void scrollBy(int lines) {
+        long target = cast(long) overlay.scroll + lines;
+        const max = cast(long) screen.historySize;
+        if (target > max) target = max;
+        if (target < 0) target = 0;
+        if (target != overlay.scroll) {
+            overlay.scroll = cast(int) target;
+            overlay.version_++;
+            redraw = true;
+        }
+    }
+
+    /// Rebuilds the list of highlights after the selection or the hover
+    /// changed, and asks for a new frame.
+    void updateOverlay() {
+        overlay.highlights = null;
+        if (selection.active)
+            overlay.highlights ~= selection.range(screen, selectionColor);
+        if (hovering)
+            overlay.highlights ~= hover;
+        overlay.version_++;
+        redraw = true;
+    }
+
+    void copy(bool primary) {
+        const text = selection.text(screen);
+        if (text.length == 0)
+            return;
+        if (primary)
+            SDL_SetPrimarySelectionText(text.toStringz);
+        else
+            SDL_SetClipboardText(text.toStringz);
+    }
+
+    void pasteFrom(bool primary) {
+        auto data = primary ? SDL_GetPrimarySelectionText() : SDL_GetClipboardText();
+        if (data is null)
+            return;
+        const text = data.fromStringz.idup;
+        SDL_free(data);
+        paste(text, true);
+    }
+
+    /// Sends pasted text to the program, safely.
+    void paste(string text, bool confirmLines) {
+        // Control characters could run commands or fake the end of the
+        // paste: keep only tabs and line breaks, and turn \n into Enter.
+        string clean;
+        foreach (char c; text.replace("\r\n", "\n")) {
+            if (c == '\n')
+                clean ~= '\r';
+            else if (c >= 0x20 || c == '\t')
+                clean ~= c;
+        }
+        if (clean.length == 0)
+            return;
+
+        if (screen.bracketedPaste) {
+            // The program knows this is a paste and will not run it.
+            clean = "\x1b[200~" ~ clean ~ "\x1b[201~";
+        } else if (confirmLines && !confirmPaste(clean))
+            return;
+
+        selection.clear();
+        updateOverlay();
+        scrollBy(-overlay.scroll);
+        shell.send(clean);
+    }
+
+    /// Several lines pasted into a program that does not expect a paste
+    /// would run them one by one. Ask first.
+    bool confirmPaste(string text) {
+        size_t lines;
+        foreach (c; text)
+            if (c == '\r')
+                lines++;
+        if (lines == 0)
+            return true;
+
+        SDL_MessageBoxButtonData[2] buttons;
+        buttons[0].flags = SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT;
+        buttons[0].buttonID = 0;
+        buttons[0].text = "Cancel";
+        buttons[1].flags = SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT;
+        buttons[1].buttonID = 1;
+        buttons[1].text = "Paste";
+
+        SDL_MessageBoxData box;
+        box.flags = SDL_MESSAGEBOX_WARNING;
+        box.window = window;
+        box.title = "tatty";
+        box.message = "The text has line breaks and may run commands right away. Paste it?";
+        box.numbuttons = 2;
+        box.buttons = buttons.ptr;
+
+        int chosen = 0;
+        if (!SDL_ShowMessageBox(&box, &chosen)) {
+            stderr.writeln("paste refused: could not ask (", SDL_GetError().fromStringz, ")");
+            return false;
+        }
+        return chosen == 1;
+    }
+}
+
+/// Wraps a path in single quotes for the shell: 'it'\''s here'.
+string shellQuote(string path) pure @safe {
+    return "'" ~ path.replace("'", "'\\''") ~ "'";
 }

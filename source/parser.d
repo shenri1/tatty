@@ -101,19 +101,15 @@ struct Parser {
     private Action onEscape(ubyte b) pure nothrow @safe {
         if (b == '[') {
             state = State.csi;
-        }
-        else if (b == ']') {
+        } else if (b == ']') {
             oscLength = 0;                          // start a fresh string
             state = State.osc;                      // OSC: title, colors...
-        }
-        else if (b == 'P' || b == '_' || b == '^' || b == 'X') {
+        } else if (b == 'P' || b == '_' || b == '^' || b == 'X') {
             state = State.ignore;                   // DCS, APC, PM, SOS: skipped
-        }
-        else if (b >= 0x20 && b <= 0x2F) {
+        } else if (b >= 0x20 && b <= 0x2F) {
             current.intermediate = b;
             state = State.intermediate;
-        }
-        else
+        } else
             return finish(Kind.esc, b);
         return Action.init;
     }
