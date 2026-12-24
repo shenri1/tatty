@@ -9,7 +9,7 @@ import std.conv : text;
 enum SelectBy { chars, words, lines }
 
 /// Characters that count as part of a word, besides letters and digits.
-private immutable wordExtras = "-./_~?&=%+#:@"
+private immutable wordExtras = "-./_~?&=%+#:@";
 
 private bool isWordChar(dchar c) pure nothrow @safe @nogc {
     import std.uni : isAlphaNum;
