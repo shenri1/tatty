@@ -9,9 +9,11 @@
 /// that row changed: typing a letter rebuilds one row, not the screen.
 module renderer;
 
+import boxdraw : isBoxChar;
 import cdeps;
-import font : Face, Font;
+import font : Face, Font, Shaped, isEmoji;
 import screen : Attr, Cell, CursorShape, Mark, Screen, Underline;
+import settings : Ligatures;
 import std.math : PI, abs, sin;
 import std.stdio : stderr;
 import std.string : toUpper;
@@ -103,7 +105,7 @@ private float[4] toRgba(uint color, float alpha = 1) pure nothrow @safe @nogc
 private uint blend(uint a, uint b) pure nothrow @safe @nogc
 {
     return ((a >> 16 & 255) + (b >> 16 & 255)) / 2 << 16 | (
-            (a >> 8 & 255) + (b >> 8 & 255)) / 2 << 8 | ((a & 255) + (b & 255)) / 2;
+        (a >> 8 & 255) + (b >> 8 & 255)) / 2 << 8 | ((a & 255) + (b & 255)) / 2;
 }
 
 /// Private Use Area: where Nerd Font icons live. They are often wider
@@ -193,7 +195,7 @@ ScrollbarGeometry scrollbar(const ref Screen s, int scroll, int widthPx, int hei
         g.thumbHeight = 16;
     const topIndex = total - s.rows - scroll;
     g.thumbTop = g.trackTop + cast(int)(
-            cast(long)(g.trackHeight - g.thumbHeight) * topIndex / (total - s.rows));
+        cast(long)(g.trackHeight - g.thumbHeight) * topIndex / (total - s.rows));
     return g;
 }
 
@@ -213,9 +215,12 @@ private struct Row
 
 struct Renderer
 {
+    Ligatures ligatures = Ligatures.notUnderCursor;
     private uint program, vao, vbo, atlas, colorAtlas;
     private int windowUniform;
     private Glyph[ulong] glyphCache;
+    private Glyph[string] ligatureCache; // groups of shaped glyphs
+    private int[] ligatureSlot; // per column of the row being built
     private int nextSlot, nextColorSlot;
     private bool atlasFull;
     private ubyte[] coverage, rgba;
@@ -299,6 +304,7 @@ struct Renderer
 
     void clearGlyphs()
     {
+        ligatureCache = null;
         glyphCache = null;
         nextSlot = nextColorSlot = 0;
         invalidate();
@@ -377,7 +383,7 @@ struct Renderer
             glActiveTexture(GL_TEXTURE1);
             glBindTexture(GL_TEXTURE_2D, colorAtlas);
             glTexSubImage2D(GL_TEXTURE_2D, 0, g.slot % perRow * f.width,
-                    g.slot / perRow * f.height, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.ptr);
+                g.slot / perRow * f.height, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.ptr);
             glActiveTexture(GL_TEXTURE0);
         }
         else
@@ -388,7 +394,7 @@ struct Renderer
             const perRow = atlasSize / f.width;
             glBindTexture(GL_TEXTURE_2D, atlas);
             glTexSubImage2D(GL_TEXTURE_2D, 0, g.slot % perRow * f.width,
-                    g.slot / perRow * f.height, w, h, GL_RED, GL_UNSIGNED_BYTE, coverage.ptr);
+                g.slot / perRow * f.height, w, h, GL_RED, GL_UNSIGNED_BYTE, coverage.ptr);
         }
         glyphCache[id] = g;
         return g;
@@ -450,7 +456,7 @@ struct Renderer
     }
 
     private void quad(ref Vertex[] list, float x, float y, float w, float h, Glyph g,
-            int cells, uint color, const ref Font f, bool stretch, float alpha = 1)
+        int cells, uint color, const ref Font f, bool stretch, float alpha = 1)
     {
         if (g.slot < 0)
             return;
@@ -479,15 +485,15 @@ struct Renderer
 
     /// A filled rectangle in pixels.
     private void rect(ref Vertex[] list, float x, float y, float w, float h,
-            uint color, ref Font f, float alpha = 1)
+        uint color, ref Font f, float alpha = 1)
     {
         quad(list, x, y, w, h, glyphFor(solidKey, null, Face.regular, 1, f), 1,
-                color, f, true, alpha);
+            color, f, true, alpha);
     }
 
     /// One character (or cluster) in a cell.
     private void glyphAt(ref Vertex[] list, float px, float py, dchar ch,
-            const(dchar)[] text, uint key, Face style, int cells, uint color, ref Font f)
+        const(dchar)[] text, uint key, Face style, int cells, uint color, ref Font f)
     {
         dchar[1] single = [ch];
         const g = glyphFor(key, text.length ? text : single[], style, cells, f);
@@ -535,7 +541,7 @@ struct Renderer
     }
 
     private void build(ref Screen s, ref Font f, int widthPx, int heightPx,
-            bool focused, const ref Overlay o)
+        bool focused, const ref Overlay o)
     {
         if (rowCache.length != s.rows || s.allDirty || o.version_ != overlayVersion)
         {
@@ -587,7 +593,7 @@ struct Renderer
     }
 
     private void buildRow(ref Row row, const ref Screen s, ref Font f, int r,
-            size_t index, ulong id, bool cursorHere, bool focused, const ref Overlay o)
+        size_t index, ulong id, bool cursorHere, bool focused, const ref Overlay o)
     {
         row.backgrounds.length = 0;
         row.glyphs.length = 0;
@@ -606,6 +612,7 @@ struct Renderer
         const clear = s.reverseVideo ? s.defaultFg : s.defaultBg;
         const w = f.width, h = f.height, t = f.lineThickness;
         const py = padding + r * h;
+        findLigatures(s, f, index, cursorHere ? s.x : -1);
 
         // A prompt line gets a small bar in the left margin: green when
         // its command succeeded, red when it failed, gray while unknown.
@@ -664,12 +671,15 @@ struct Renderer
                 const style = cast(Face)((c.has(Attr.bold) ? 1 : 0) + (c.has(Attr.italic) ? 2 : 0));
                 int cells = c.has(Attr.wide) ? 2 : 1;
                 if (isIcon(c.ch) && x + 1 < s.cols && s.cellAt(index, x + 1)
-                        .ch == ' ' && !s.cellAt(index, x + 1).has(Attr.wideTail))
+                    .ch == ' ' && !s.cellAt(index, x + 1).has(Attr.wideTail))
                     cells = 2;
                 const key = c.cluster ? clusterKey + c.cluster : c.ch;
-                glyphAt(row.glyphs, px, py, c.ch, text, key, style, cells, fg, f);
+                if (ligatureSlot[x] >= 0) // one slice of a ligature
+                    quad(row.glyphs, px, py, w, h, Glyph(ligatureSlot[x]), 1, fg, f, false);
+                else
+                    glyphAt(row.glyphs, px, py, c.ch, text, key, style, cells, fg, f);
             }
-
+            
             // 4. Lines: underline, strikethrough, overline.
             const cw = c.has(Attr.wide) ? 2 * w : w;
             const ul = c.underlineColor.isDefault ? fg : s.resolve(c.underlineColor, true);
@@ -704,9 +714,136 @@ struct Renderer
         }
     }
 
+    private static Face styleOf(const ref Cell c) pure nothrow @safe @nogc
+    {
+        return cast(Face)((c.has(Attr.bold) ? 1 : 0) + (c.has(Attr.italic) ? 2 : 0));
+    }
+
+    /// Whether the cell can be part of a shaped run.
+    private static bool shapeable(const ref Cell c, ref Font f, Face style)
+    {
+        if (c.has(Attr.wide) || c.has(Attr.wideTail) || c.has(Attr.invisible) || c.cluster)
+            return false;
+        const ch = c.ch;
+        if (ch <= ' ' || isBoxChar(ch) || isIcon(ch) || isEmoji(ch))
+            return false;
+        return f.nominalGlyph(ch, style) != 0;
+    }
+
+    private void findLigatures(const ref Screen s, ref Font f, size_t index, int cursorCol)
+    {
+        ligatureSlot.length = s.cols;
+        ligatureSlot[] = -1;
+        if (ligatures == Ligatures.never)
+            return;
+        int x = 0;
+        while (x < s.cols)
+        {
+            const c = s.cellAt(index, x);
+            const style = styleOf(c);
+            if (!shapeable(c, f, style))
+            {
+                x++;
+                continue;
+            }
+            int end = x + 1;
+            while (end < s.cols)
+            {
+                const n = s.cellAt(index, end);
+                if (styleOf(n) != style || !shapeable(n, f, style))
+                    break;
+                end++;
+            }
+            // Under the cursor the characters are shown as typed.
+            const atCursor = cursorCol >= x && cursorCol < end;
+            if (end - x >= 2 && !(atCursor && ligatures == Ligatures.notUnderCursor))
+                shapeRun(s, f, index, x, end, style);
+            x = end;
+        }
+    }
+
+    private void shapeRun(const ref Screen s, ref Font f, size_t index, int from, int to,
+        Face style)
+    {
+        const n = to - from;
+        auto text = new dchar[n];
+        foreach (i; 0 .. n)
+            text[i] = s.cellAt(index, from + i).ch;
+        const glyphs = f.shape(text, style);
+
+        // A character changed when no glyph has it as its cluster (it was
+        // merged into another one) or when its glyph is not its usual one.
+        auto changed = new bool[n];
+        changed[] = true;
+        foreach (ref g; glyphs)
+            if (g.cluster < n && g.glyph == f.nominalGlyph(text[g.cluster], style))
+                changed[g.cluster] = false;
+        foreach (ref g; glyphs) // a cluster with extra glyphs
+            if (g.cluster < n && g.glyph != f.nominalGlyph(text[g.cluster], style))
+                changed[g.cluster] = true;
+
+        int a = 0;
+        while (a < n)
+        {
+            if (!changed[a])
+            {
+                a++;
+                continue;
+            }
+            int b = a + 1;
+            while (b < n && changed[b])
+                b++;
+            const slot = ligatureGroup(f, glyphs, a, b, style);
+            if (slot >= 0)
+                foreach (k; a .. b)
+                    ligatureSlot[from + k] = slot + (k - a);
+            a = b;
+        }
+    }
+    /// The atlas slot of the group of characters a..b (b exclusive),
+    /// drawn the first time it is seen.
+    private int ligatureGroup(ref Font f, const(Shaped)[] all, int a, int b, Face style)
+    {
+        const(Shaped)[] part;
+        foreach (ref g; all)
+            if (g.cluster >= a && g.cluster < b)
+                part ~= g;
+        if (part.length == 0)
+            return -1;
+        const origin = part[0].pen;
+        const cells = b - a;
+
+        // The key: style, size and each glyph with its place in the group.
+        char[] key;
+        key ~= cast(char)('0' + style);
+        key ~= cast(char)('0' + cells);
+        foreach (ref g; part)
+        {
+            import std.conv : to;
+
+            key ~= g.glyph.to!string ~ "@" ~ (g.x - origin).to!string ~ "," ~ g.y.to!string ~ ";";
+        }
+        if (auto known = key in ligatureCache)
+            return known.slot;
+
+        coverage.length = f.width * cells * f.height;
+        f.rasterizeShaped(part, origin, style, cells, coverage);
+        Glyph g;
+        g.slot = allocate(nextSlot, atlasSize, cells, f);
+        if (g.slot < 0)
+            return -1;
+        const perRow = atlasSize / f.width;
+        glBindTexture(GL_TEXTURE_2D, atlas);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, g.slot % perRow * f.width,
+            g.slot / perRow * f.height, f.width * cells, f.height,
+            GL_RED, GL_UNSIGNED_BYTE, coverage.ptr);
+        ligatureCache[key.idup] = g;
+        return g.slot;
+    }
+
     /// Underlines drawn as a cell-sized pattern, repeated for wide cells.
     private void decoration(ref Vertex[] list, uint key, int px, int py,
-            const ref Cell c, uint color, ref Font f)
+        const ref Cell c, uint color, ref Font f)
     {
         const g = glyphFor(key, null, Face.regular, 1, f);
         quad(list, px, py, f.width, f.height, g, 1, color, f, false);
@@ -749,13 +886,13 @@ struct Renderer
             return;
         const row = s.rows - 1;
         rect(extras, padding, padding + row * f.height, s.cols * f.width,
-                f.height, s.palette[4], f);
+            f.height, s.palette[4], f);
         drawText(s, f, o.bar, 0, row, s.defaultBg, s.palette[4], false);
     }
 
     /// Plain text over the terminal, one cell per character.
     private void drawText(const ref Screen s, ref Font f, string text, int col,
-            int row, uint fg, uint bg, bool underline)
+        int row, uint fg, uint bg, bool underline)
     {
         const py = padding + row * f.height;
         foreach (dchar ch; text)

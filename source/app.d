@@ -110,6 +110,8 @@ struct App
         if (!renderer.setup())
             return fail("OpenGL");
 
+        renderer.ligatures = settings.ligatures;
+            
         scope (exit)
             font.unload();
         if (!loadFont())

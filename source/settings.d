@@ -22,6 +22,9 @@ struct Theme
     ];
 }
 
+
+enum Ligatures { always, notUnderCursor, never }
+
 struct Settings
 {
     string fontFamily = "monospace";
@@ -32,6 +35,7 @@ struct Settings
     float backgroundOpacity = 1;
     float unfocusedDim = 0.12f;
     bool confirmMultilinePaste = true;
+    Ligatures ligatures = Ligatures.notUnderCursor;
 
     /// Points to pixels. A point is 1/72 inch and the desktop counts
     /// 96 pixels per inch at 100% scale: 12 pt is 16 px.

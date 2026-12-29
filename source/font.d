@@ -6,7 +6,7 @@ import cdeps;
 import std.string : fromStringz, toStringz;
 import width : charWidth;
 
-private bool isEmoji(dchar c) pure nothrow @safe @nogc
+bool isEmoji(dchar c) pure nothrow @safe @nogc
 {
     if (c >= 0x1F000 && c <= 0x1FAFF)
         return true;
@@ -25,6 +25,16 @@ private string escapeFamily(string family) pure @safe
         s ~= c;
     }
     return s;
+}
+
+/// One glyph of a shaped run: which glyph, which character it came from
+/// and where it goes, in 1/64 pixel from the start of the run.
+struct Shaped
+{
+    uint glyph;
+    uint cluster; // index of its (first) character in the run
+    int x, y;
+    int pen; // x without the glyph's own offset
 }
 
 /// The four styles a terminal needs.
@@ -81,7 +91,7 @@ struct Font
             if (faces[i] is null)
                 return false;
             ids[i] = tatty_fc_file(match).fromStringz.idup ~ "#" ~ cast(char)(
-                    '0' + tatty_fc_index(match));
+                '0' + tatty_fc_index(match));
         }
 
         // When a style has no font of its own, fontconfig returns the
@@ -190,6 +200,57 @@ struct Font
         return s;
     }
 
+    /// The glyph the main font uses for ch on it own
+    uint nominalGlyph(dchar ch, Face style)
+    {
+        return FT_Get_Char_Index(faces[style], ch);
+    }
+
+    /// Shapes a run of characters with the main font, as a whole, so the
+    /// font can join or replace them: ligatures such as -> or != and
+    /// contextual alternates. Only for characters the font has.
+    Shaped[] shape(const(dchar)[] text, Face style)
+    {
+        hb_buffer_clear_contents(buffer);
+        hb_buffer_add_utf32(buffer, cast(const(uint)*) text.ptr, cast(int) text.length,
+            0, cast(int) text.length);
+        hb_buffer_guess_segment_properties(buffer);
+        hb_shape(shaper(faces[style]), buffer, null, 0);
+        uint count;
+        auto infos = hb_buffer_get_glyph_infos(buffer, &count);
+        auto positions = hb_buffer_get_glyph_positions(buffer, &count);
+        auto result = new Shaped[count];
+        int pen = 0;
+        foreach (i; 0 .. count)
+        {
+            result[i] = Shaped(infos[i].codepoint, infos[i].cluster,
+                pen + positions[i].x_offset, positions[i].y_offset, pen);
+            pen += positions[i].x_advance;
+        }
+        return result;
+    }
+
+    /// Draws shaped glyphs into a bitmap `cells` cells wide; `originX`
+    /// (1/64 pixel) is where the bitmap starts in the run.
+    void rasterizeShaped(const(Shaped)[] glyphs, int originX, Face style, int cells,
+        ubyte[] coverage)
+    {
+        coverage[] = 0;
+        auto face = faces[style];
+        foreach (ref g; glyphs)
+        {
+            if (FT_Load_Glyph(face, g.glyph, FONT_DEFAULT) != 0)
+                continue;
+            if (fakeBold[style])
+                FT_GlyphSlot_Embolden(face.glyph);
+            if (fakeItalic[style])
+                FT_GlyphSlot_Oblique(face.glyph);
+            if (FT_Render_Glyph(face.glyph, FT_RENDER_MODE_NORMAL) != 0)
+                continue;
+            drawGray(face.glyph, 1, (g.x - originX) >> 6, g.y >> 6, coverage, cells);
+        }
+    }
+
     /// Draws `text` (a character, maybe followed by combining marks) into
     /// a bitmap `cells` cells wide and one cell tall. Gray glyphs go into
     /// `coverage` (one byte per pixel: 0 is empty, 255 is full). Returns
@@ -229,7 +290,7 @@ struct Font
 
         hb_buffer_clear_contents(buffer);
         hb_buffer_add_utf32(buffer, cast(const(uint)*) text.ptr,
-                cast(int) text.length, 0, cast(int) text.length);
+            cast(int) text.length, 0, cast(int) text.length);
         hb_buffer_guess_segment_properties(buffer);
         hb_shape(shaper(face), buffer, null, 0);
         uint count;
@@ -268,9 +329,9 @@ struct Font
         return colored;
     }
 
-    private void drawGray(FT_GlyphSlot glyph, int cells, int dx, int dy, ubyte[] target)
+    private void drawGray(FT_GlyphSlot glyph, int cells, int dx, int dy, ubyte[] target, int bitmapCells = 0)
     {
-        const w = width * cells;
+        const w = width * (bitmapCells ? bitmapCells : cells);
         const bmp = &glyph.bitmap;
         int left = glyph.bitmap_left + dx;
         if (cells > 1 && bmp.width < w && left + cast(int) bmp.width > w)
@@ -303,7 +364,7 @@ struct Font
         if (bw == 0 || bh == 0)
             return;
         const scale = (cast(float) w / bw < cast(float) h / bh) ? cast(float) w / bw : cast(
-                float) h / bh;
+            float) h / bh;
         const ow = cast(int)(bw * scale), oh = cast(int)(bh * scale);
         const ox = (w - ow) / 2, oy = (h - oh) / 2;
 
