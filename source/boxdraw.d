@@ -30,6 +30,8 @@ bool drawBoxChar (dchar ch, ubyte[] bitmap, int w, int h, int t) pure nothrow @s
         c.diagonal(ch);
     else
         c.lines(lineTable[ch - 0x2500]);
+        // Dashed lines (U+2504 and others) are drawn solid, then cut by dashes().
+        c.dashes(ch);
     return true;
 }
 
@@ -58,7 +60,7 @@ private immutable string[128] lineTable = [
 
 /// lets draw!!!!!!!!!!!!
 private struct Canvas {
- pure nothrow @safe: //this applies to everything below
+    pure nothrow @safe: //this applies to everything below
 
     ubyte[] bitmap;
     int w, h,t;
@@ -77,6 +79,13 @@ private struct Canvas {
         foreach (y; y0 .. y1)
             foreach(x; x0 .. x1)
                 set(x, y, value);
+    }
+
+    /// Empties the rectangle from (x0, y0) up to (x1, y1), not inclusive.
+    void clear(int x0, int y0, int x1, int y1) {
+        foreach (y; y0 < 0 ? 0 : y0 .. y1 > h ? h : y1)
+            foreach (x; x0 < 0 ? 0 : x0 .. x1 > w ? w : x1)
+                bitmap[y * w + x] = 0;
     }
 
     void shape(scope bool delegate(float x, float y) pure nothrow @safe inside) {
@@ -106,6 +115,54 @@ private struct Canvas {
         if (down)  vertical(down, cy - hHalf, h);
         if (left)  horizontal(left, 0, cx + vHalf + 1);
         if (right) horizontal(right, cx - vHalf, w);
+        
+        // Double lines were drawn as one thick band. Now the channel
+        // between their two strokes is cut out. Where two double arms
+        // meet, their channels meet too, so ╔ ╬ ╠ get proper corners
+        // instead of strokes crossing each other
+        const g = t / 2 + 1;                       // half the channel
+        const vDouble = up == 3 || down == 3, hDouble = left == 3 || right == 3;
+        const vSingle = !vDouble && (up || down), hSingle = !hDouble && (left || right);
+        // Edges of a single vertical or horizontal stroke through the centre.
+        const vw = thickness(up > down ? up : down), hw = thickness(right > left ? right : left);
+        const vLeft = cx - vw / 2, vRight = vLeft + vw;
+        const hTop = cy - hw / 2, hBottom = hTop + hw;
+        if (left == 3)  clear(0, cy - g, vSingle ? vLeft : cx + g, cy + g);
+        if (right == 3) clear(vSingle ? vRight : cx - g, cy - g, w, cy + g);
+        if (up == 3)    clear(cx - g, 0, cx + g, hSingle ? hTop : cy + g);
+        if (down == 3)  clear(cx - g, hSingle ? hBottom : cy - g, cx + g, h);
+    }
+
+    /// Cuts gaps into the dashed lines: 2, 3 or 4 dashes per cell. Half of
+    /// each gap sits at each end of a dash, so dashes in neighbouring
+    /// cells keep the same rhythm.
+    void dashes(dchar ch) {
+        int n;
+        bool upright;
+        switch (ch) {
+            case 0x2504, 0x2505: n = 3; break;                  // ┄ ┅
+            case 0x2506, 0x2507: n = 3; upright = true; break;  // ┆ ┇
+            case 0x2508, 0x2509: n = 4; break;                  // ┈ ┉
+            case 0x250A, 0x250B: n = 4; upright = true; break;  // ┊ ┋
+            case 0x254C, 0x254D: n = 2; break;                  // ╌ ╍
+            case 0x254E, 0x254F: n = 2; upright = true; break;  // ╎ ╏
+            default: return;
+        }
+        const length = upright ? h : w;
+        int gap = length / n / 3;
+        if (gap < 1)
+            gap = 1;
+        foreach (i; 0 .. n) {
+            const a = i * length / n, b = (i + 1) * length / n;
+            const before = gap / 2, after = gap - gap / 2;
+            if (upright)             {
+                clear(0, a, w, a + before);
+                clear(0, b - after, w, b);
+            } else {
+                clear(a, 0, a + before, h);
+                clear(b - after, 0, b, h);
+            }
+        }
     }
 
     int thickness(int weight) {
@@ -119,25 +176,23 @@ private struct Canvas {
     int horizontal(int weight, int x0, int x1) {
         const cy = h / 2;
         if (weight == 3) {
-            fill(x0, cy - t - t / 2 - 1, x1, cy - t / 2 - 1);
-            fill(x0, cy + t / 2 + 1, x1, cy + t + t / 2 + 1);
-            return true;
+            fill(x0, cy - half(3), x1, cy + half(3));
+            return;
         }
         const th = thickness(weight);
-        fill(x0, cy - th / 2, x1, cy - th / 2 + th);
-        return true;
+        fill(cx - half(3), y0, cx + half(3), y1);
+        return;
     }
 
     int vertical(int weight, int y0, int y1){
         const cx = w / 2;
         if (weight == 3) {
-            fill(cx - t - t / 2 - 1, y0, cx - t / 2 - 1, y1);
-            fill(cx + t / 2 + 1, y0, cx + t + t / 2 + 1, y1);
-            return true;
+            fill(x0, cy - half(3), x1, cy + half(3));
+            return;
         }
         const th = thickness(weight);
-        fill(cx - th / 2, y0, cx - th / 2 + th, y1);
-        return true;
+        fill(cx - half(3), y0, cx + half(3), y1);
+        return;
     }
 
     void arc(dchar ch){
@@ -246,4 +301,4 @@ private struct Canvas {
             return abs(d - 1) * (fw < mid ? fw : mid) <= ht;
         });
     }
-} 
+}

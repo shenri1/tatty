@@ -24,15 +24,35 @@ final class ShellReader {
     private bool ended;
     private shared bool wakeSent;
     private Thread thread;
+    private bool ended;          // the shell has exited
+    private bool stopping;       // stop() was called
+    private int[2] wakePipe;     // a byte written here ends the poll
+
 
     this(int fd, uint wakeEvent) {
         this.fd = fd;
         this.wakeEvent = wakeEvent;
         lock = new Mutex;
         drained = new Condition(lock);
+        if (pipe(wakePipe.ptr) != 0)
+            wakePipe = [-1, -1];
         thread = new Thread(&run);
-        thread.isDaemon = true; // program not alive at exit
         thread.start();
+    }
+
+    /// Main thread, before closing the shell and SDL: ends the thread and
+    /// waits for it. A thread still running while the program exits can
+    /// crash the D runtime, which is tearing its thread list down.
+    void stop() {
+        lock.lock();
+        stopping = true;
+        drained.notify();            // in case it waits for room
+        lock.unlock();
+        ubyte b = 1;
+        write(wakePipe[1], &b, 1);   // in case it sleeps inside poll
+        thread.join();
+        close(wakePipe[0]);
+        close(wakePipe[1]);
     }
 
     bool take(ref ubyte[] into) {
@@ -53,15 +73,18 @@ final class ShellReader {
     private void run() {
         ubyte[64 * 1024] buffer;
         while (true) {
-            pollfd p;
-            p.fd = fd;
-            p.events = POLLIN;
-            if (poll(&p, 1, -1) < 0) {
+            pollfd[2] p;
+            p[0].fd = fd;
+            p[0].events = POLLIN;
+            p[1].fd = wakePipe[0];
+            p[1].events = POLLIN;
+            if (poll(p.ptr, 2, -1) < 0) {
                 if (errno == EINTR)
                     continue;
                 break;
             }
-
+            if (p[1].revents)
+                return;
             const n = read(fd, buffer.ptr, buffer.length);
             if (n < 0 && (errno == EAGAIN || errno == EINTR))
                 continue;
@@ -69,8 +92,12 @@ final class ShellReader {
                 break;
 
             lock.lock();
-            while (queue.length >= maxQueued)
+            while (queue.length >= maxQueued && !stopping)
                 drained.wait();
+            if (stopping) {
+                lock.unlock();
+                return;
+            }
             queue ~= buffer[0 .. n];
             lock.unlock();
             wake();

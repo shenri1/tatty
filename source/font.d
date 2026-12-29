@@ -12,6 +12,18 @@ private bool isEmoji(dchar c) pure nothrow @safe @nogc {
     return c >= 0x2300 && c<= 0x2BFF && charWidth(c) == 2;
 }
 
+/// In fontconfig's text patterns '-' starts a size and ':' and ','
+/// separate fields, so a family such as "M+ 1m-Bold" needs escapes
+private string escapeFamily(string family) pure @safe {
+    string s;
+    foreach (char c; family) {
+        if (c == '-' || c == ':' || c == ',' || c =='\\')
+            s ~= '\\';
+        s ~= c;
+    }
+    return s;
+}
+
 /// The four styles a terminal needs.
 enum Face : ubyte { regular, bold, italic, boldItalic }
 
@@ -36,18 +48,18 @@ struct Font {
     private hb_font_t*[FT_Face] shapers;
     private hb_buffer_t* buffer;
     
-    bool load(int sizeInPixels) {
+    bool load(int sizeInPixels, string family = "monospace") {
         pixels = sizeInPixels;
         if (!FcInit() || FT_Init_FreeType(&library) != 0)
             return false;
 
-        // fontconfig picks the system's monospace font for each style.
-        static immutable patterns = [
-            "monospace", "monospace:weight=bold",
-            "monospace:slant=italic", "monospace:weight=bold:slant=italic",
+        // fontconfig picks a for for each style
+        static immutable styles = [
+            "", ":weight=bold", ":slant=italic", ":weight=bold:slant=italic",
         ];
+        const name = escapeFamily(family) ~":spacing=mono";
         string[4] ids;      // file and index, to spot repeated fonts
-        foreach (i, pattern; patterns) {
+        foreach (i, style; styles) {
             auto match = tatty_fc_match(pattern.toStringz);
             if (match is null)
                 return false;
@@ -66,7 +78,7 @@ struct Font {
         fakeBold[Face.boldItalic] = ids[Face.boldItalic] == ids[Face.italic];
         fakeItalic[Face.boldItalic] = ids[Face.boldItalic] == ids[Face.bold];
 
-        fallbackSet = tatty_fc_sort("monospace");
+        fallbackSet = tatty_fc_sort(name.toStringz);
         if (fallbackSet !is null)
             fallbackFaces = new FT_Face[fallbackSet.nfont];
 

@@ -5,6 +5,7 @@ module screen;
 import parser : Action, Kind, Parser;
 import std.conv : text, to;
 import width : charWidth;
+import setting : Theme;
 
 struct Color {
     uint value;
@@ -34,9 +35,9 @@ private immutable uint[16] themeAnsi = [
 ];
 
 /// The standard 256-color palette: 16 theme colors, a 6×6×6 cube, grays.
-uint defaultPaletteEntry(int n) pure nothrow @safe @nogc {
+uint paletteEntry(const ref Theme theme, int n) pure nothrow @safe @nogc {
     if (n < 16)
-        return themeAnsi[n];
+        return theme.ansi[n];
     if (n < 232){
         static uint level(int v) { return v == 0 ? 0 : 55 + v * 40; }
         const i = n - 16;
@@ -75,8 +76,6 @@ struct Line {
 enum CursorShape : ubyte { block, underline, bar }
 
 enum MouseMode : ubyte { none, click, drag, motion }
-
-enum historyLimit = 10_000;
 
 private int clampTo(int v, int lo, int hi) pure nothrow @safe @nogc {
     return v < lo ? lo : v > hi ? hi : v;
@@ -129,7 +128,8 @@ struct Screen {
     
     // Colors, which programs may change with OSC 4/10/11/12.
     uint[256] palette;
-    uint defaultFg = themeFg, defaultBg = themeBg, cursorColor = themeCursor;
+    uint defaultFg, defaultBg, cursorColor;
+    private Theme theme;            // what OSC 104 and 110-112 go back to
 
     string title = "tatty";
     bool titleChanged;
@@ -168,15 +168,19 @@ struct Screen {
     private SavedCursor savedMain, savedAlt;
     private dchar lastPrinted = ' ';
 
-    this(int cols, int rows) pure nothrow @safe {
+    this(int cols, int rows, Theme theme = Theme.init, size_t historyLimit = 10_000) pure nothrow @safe {
         this.cols = cols;
         this.rows = rows;
+        this.theme = theme;
         mainGrid = blankGrid(cols, rows);
         altGrid = blankGrid(cols, rows);
-        history = new Line[historyLimit];
+        history = new Line[historyLimit > 0 ? historyLimit : 1];
         dirty = new bool[rows];
         foreach (i, ref p; palette)
-            p = defaultPaletteEntry(cast(int) i);
+            p = paletteEntry(theme, cast(int) i);
+        defaultFg = theme.foreground;
+        defaultBg = theme.background;
+        cursorColor = theme.cursor;
         bottom = rows - 1;
         resetTabs();
     }
@@ -1156,18 +1160,17 @@ struct Screen {
             case 104:                              // reset palette entries
                 if (rest.length == 0)
                     foreach (i, ref p; palette)
-                        p = defaultPaletteEntry(cast(int) i);
+                        p = paletteEntry(theme, cast(int) i);
                 else
-                    foreach (part; splitOn(rest, ';'))
-                    {
+                    foreach (part; splitOn(rest, ';'))                     {
                         const n = toIndex(part);
                         if (n >= 0)
-                            palette[n] = defaultPaletteEntry(n);
+                            palette[n] = paletteEntry(theme, n);
                     }
                 allDirty = true;
                 break;
-            case 110: defaultFg = themeFg; allDirty = true; break;
-            case 111: defaultBg = themeBg; allDirty = true; break;
+            case 110: defaultFg = theme.foreground; allDirty = true; break;
+            case 111: defaultBg = theme.background; allDirty = true; break;
             case 112: cursorColor = themeCursor; break;
             default:  break;
             }

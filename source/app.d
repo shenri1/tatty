@@ -3,9 +3,10 @@
 module app;
 
 import cdeps;
+import commands : Command, defaultBindings, lookup, modsOf;
 import font : Font;
 import keyboard : KeyEvent, encodeKey, keysReplaceText;
-import links : findUrl;
+import links : findUrl, isLocal, localHost;
 import mouse : Button, mouseReport, reportAlt, reportCtrl, reportShift;
 import parser : Parser;
 import pty : Pty;
@@ -14,25 +15,11 @@ import renderer : Highlight, Overlay, Renderer, padding, scrollbar;
 import screen : MouseMode, Screen;
 import search : Search;
 import selection : SelectBy, Selection;
-import std.algorithm : min;
+import settings : Settings;
+import std.algorithm : min, startsWith;
 import std.array : replace;
 import std.stdio : stderr;
 import std.string : fromStringz, toStringz;
-
-enum fontSize = 16;            // in pixels, at 100% display scale
-enum wheelLines = 3;           // lines scrolled per step of the mouse wheel
-enum uint selectionColor = 0x585B70;
-enum uint matchColor = 0x5A4A2A;         // search results
-enum uint currentMatchColor = 0xA6743A;  // the selected result
-
-// Window look. Fixed until the configuration stage arrives.
-enum float backgroundOpacity = 1.0f;     // try 0.9 for a see-through window
-enum float unfocusedDim = 0.12f;         // darken the window without focus
-
-int fail(string where) {
-    stderr.writeln(where, ": ", SDL_GetError().fromStringz);
-    return 1;
-}
 
 int main() {
     App app;
@@ -42,6 +29,8 @@ int main() {
 /// All the state of the running terminal. A struct with methods instead
 /// of one long `main`: each kind of event gets a method of its own.
 struct App {
+    Settings settings;             // fixed values for now; a file in stage 4
+    string host;                   // this computer's name, for file:// links
     SDL_Window* window;
     uint wakeEvent;
     Renderer renderer;
@@ -75,7 +64,9 @@ struct App {
     bool unicodeInput;             // Ctrl+Shift+U: typing a code point
     string unicodeHex;
     string preedit;                // text the input method is composing
-
+    string pendingPaste;           // waiting for the user to confirm it
+    string notice;                 // a short message in the bottom bar
+    
     int run() {
         SDL_SetHint("SDL_VIDEO_DRIVER", "wayland,x11");
         if (!SDL_Init(SDL_INIT_VIDEO))
@@ -116,7 +107,7 @@ struct App {
         int cols, rows;
         SDL_GetWindowSizeInPixels(window, &widthPx, &heightPx);
         Renderer.grid(widthPx, heightPx, font, cols, rows);
-        screen = Screen(cols, rows);
+        screen = Screen(cols, rows, settings.theme, settings.scrollback);
         screen.cellWidth = font.width;
         screen.cellHeight = font.height;
 
@@ -126,11 +117,13 @@ struct App {
         }
         scope (exit) shell.hangUp();
         reader = new ShellReader(shell.handle, wakeEvent);
+        scope (exit) reader.stop();        // runs before hangUp: reverse order
 
         textCursor = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_TEXT);
         linkCursor = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
         SDL_SetCursor(textCursor);
-        overlay.opacity = backgroundOpacity;
+        overlay.opacity = settings.backgroundOpacity;
+        host = localHost();
         SDL_StartTextInput(window);
 
         while (running)
@@ -147,7 +140,7 @@ struct App {
         scale = current;
         font.unload();
         renderer.clearGlyphs();
-        return font.load(cast(int)(fontSize * scale + 0.5f));
+        return font.load(settings.fontPixels(scale), settings.fontFamily);
     }
 
     void step() {
@@ -296,7 +289,7 @@ struct App {
             focused = event.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
             if (screen.focusReporting)         // vim, tmux... asked for it
                 shell.send(focused ? "\x1b[I" : "\x1b[O");
-            overlay.dim = focused ? 0 : unfocusedDim;
+            overlay.dim = focused ? 0 : settings.unfocusedDim;
             redraw = true;
             break;
 
@@ -349,14 +342,22 @@ struct App {
 
     void onKey(const ref SDL_KeyboardEvent e) {
         const key = e.key, mod = e.mod;
-        const ctrl = (mod & MOD_CTRL) != 0, shift = (mod & MOD_SHIFT) != 0;
-        const alt = (mod & MOD_ALT) != 0;
+        const shift = (mod & MOD_SHIFT) != 0;
 
         // Ctrl shows which text can be clicked: check again on every change.
         if (key == SDLK_LCTRL || key == SDLK_RCTRL)
             updateHover();
 
         if (e.down) {
+            if (notice.length) {                 // any key hides the message;
+                showNotice(null);
+                if (key == SDLK_ESCAPE)
+                    return;
+            }
+            if (pendingPaste !is null) {
+                onConfirmKey(key);
+                return;
+            }
             if (search.open) {
                 onSearchKey(key, shift);
                 return;
@@ -367,23 +368,8 @@ struct App {
             }
 
             // The terminal's own shortcuts.
-            if (ctrl && shift && !alt) {
-                if (key == 'c') { copy(false);          return; }
-                if (key == 'v') { pasteFrom(false);     return; }
-                if (key == 'f') { openSearch();         return; }
-                if (key == 'u') { startUnicodeInput();  return; }
-            }
-            if (shift && !ctrl && !alt) {
-                if (key == SDLK_INSERT) { pasteFrom(true); return; }
-                // Shift + PageUp/PageDown/Home/End move through the
-                // history; on the alternate grid they go to the program.
-                if (!screen.altScreen) {
-                    if (key == SDLK_PAGEUP)   { scrollBy(screen.rows - 1);  return; }
-                    if (key == SDLK_PAGEDOWN) { scrollBy(1 - screen.rows);  return; }
-                    if (key == SDLK_HOME)     { scrollBy(int.max / 2);      return; }
-                    if (key == SDLK_END)      { scrollBy(-int.max / 2);     return; }
-                }
-            }
+            if (perform(lookup(defaultBindings, key, modsOf(mod))))
+                return;
         }
 
         // Which encoding: the one the program asked for (kitty protocol,
@@ -396,7 +382,39 @@ struct App {
         }
     }
 
+    /// Runs a command. Returns false when it does not apply right now,
+    /// so the key goes to the program instead.
+    bool perform(Command c) {
+        final switch (c) {
+            case Command.none:           return false;
+            case Command.copy:           copy(false); return true;
+            case Command.paste:          pasteFrom(false); return true;
+            case Command.pastePrimary:   pasteFrom(true); return true;
+            case Command.search:         openSearch(); return true;
+            case Command.unicodeInput:   startUnicodeInput(); return true;
+            case Command.scrollPageUp:   return historyScroll(screen.rows - 1);
+            case Command.scrollPageDown: return historyScroll(1 - screen.rows);
+            case Command.scrollToTop:    return historyScroll(int.max / 2);
+            case Command.scrollToBottom: return historyScroll(-int.max / 2);
+        }
+    }
+
+    bool historyScroll(int lines) {
+        if (screen.altScreen)
+            return false;
+        scrollBy(lines);
+        return true;
+    }
+
+    /// Shows a message in the bottom bar until the next key press.
+    void showNotice(string text) {
+        notice = text;
+        updateOverlay();
+    }
+   
     void onText(string text) {
+        if (pendingPaste !is null)
+            return;
         if (search.open) {
             // While searching, typing goes to the search bar.
             import std.conv : to;
@@ -602,7 +620,7 @@ struct App {
         if (SDL_GetModState() & MOD_CTRL) {
             updateHover();
             if (hovering && hoverUrl.length) {
-                SDL_OpenURL(hoverUrl.toStringz);
+                openUrl(hoverUrl);
                 return;
             }
         }
@@ -691,7 +709,7 @@ struct App {
             return;
         }
 
-        const lines = steps * wheelLines;
+        const lines = steps * settings.wheelLines;
         if (screen.altScreen) {
             // less, man, vim: the wheel becomes arrow keys.
             if (screen.alternateScroll)
@@ -779,13 +797,19 @@ struct App {
             // Only the matches on the lines being shown.
             const top = screen.lineCount - screen.rows - overlay.scroll;
             overlay.highlights ~= search.highlights(screen.idOf(top),
-                screen.idOf(top + screen.rows - 1), matchColor, currentMatchColor);
+                screen.idOf(top + screen.rows - 1), settings.theme.searchMatch,
+                settings.theme.searchCurrent);
             overlay.bar = search.bar();
         }
         if (selection.active)
-            overlay.highlights ~= selection.range(screen, selectionColor);
+            overlay.highlights ~= selection.range(screen, settings.theme.selection);
         if (hovering)
             overlay.highlights ~= hover;
+        // One bar at a time: a question first, then the search, then notices.
+        if (pendingPaste !is null)
+            overlay.bar = pasteQuestion(pendingPaste);
+        else if (!search.open && notice.length)
+            overlay.bar = notice;
         overlay.version_++;
         redraw = true;
     }
@@ -826,48 +850,60 @@ struct App {
         if (screen.bracketedPaste) {
             // The program knows this is a paste and will not run it.
             clean = "\x1b[200~" ~ clean ~ "\x1b[201~";
-        } else if (confirmLines && !confirmPaste(clean))
+        } else if (confirmLines && settings.confirmMultilinePaste && lineCount(clean) > 0) {
+            // Several lines pasted into a program that does not expect a
+            // paste would run one by one. Ask first, in the bottom bar.
+            pendingPaste = clean;
+            updateOverlay();
             return;
+        }
+        sendPaste(clean);
+    }
 
+    void sendPaste(string clean) {
         selection.clear();
         updateOverlay();
         scrollBy(-overlay.scroll);
         shell.send(clean);
     }
 
-    /// Several lines pasted into a program that does not expect a paste
-    /// would run them one by one. Ask first.
-    bool confirmPaste(string text) {
-        size_t lines;
-        foreach (c; text)
-            if (c == '\r')
-                lines++;
-        if (lines == 0)
-            return true;
-
-        SDL_MessageBoxButtonData[2] buttons;
-        buttons[0].flags = SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT;
-        buttons[0].buttonID = 0;
-        buttons[0].text = "Cancel";
-        buttons[1].flags = SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT;
-        buttons[1].buttonID = 1;
-        buttons[1].text = "Paste";
-
-        SDL_MessageBoxData box;
-        box.flags = SDL_MESSAGEBOX_WARNING;
-        box.window = window;
-        box.title = "tatty";
-        box.message = "The text has line breaks and may run commands right away. Paste it?";
-        box.numbuttons = 2;
-        box.buttons = buttons.ptr;
-
-        int chosen = 0;
-        if (!SDL_ShowMessageBox(&box, &chosen)) {
-            stderr.writeln("paste refused: could not ask (", SDL_GetError().fromStringz, ")");
-            return false;
+    /// Enter pastes, Esc cancels; other keys are ignored.
+    void onConfirmKey(uint key) {
+        if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+            const text = pendingPaste;
+            pendingPaste = null;
+            sendPaste(text);
+        } else if (key == SDLK_ESCAPE) {
+            pendingPaste = null;
+            updateOverlay();
         }
-        return chosen == 1;
     }
+
+    /// Opens an address with the desktop's default program.
+    void openUrl(string url) {
+        if (!isLocal(url, host)) {
+            showNotice(" Not opened: this file is on another computer ");
+            return;
+        }
+        SDL_OpenURL(url.toStringz);
+    }
+}
+
+/// How many line breaks (already turned into \r) the text has.
+size_t lineCount(string text) pure nothrow @safe @nogc {
+    size_t n;
+    foreach (c; text)
+        if (c == '\r')
+            n++;
+    return n;
+}
+
+/// The question shown before pasting several lines.
+string pasteQuestion(string text) pure @safe {
+    import std.conv : to;
+    const n = lineCount(text) + (text[$ - 1] == '\r' ? 0 : 1);
+    return " Paste " ~ n.to!string ~ " lines? They may run as commands."
+         ~ "  Enter: paste   Esc: cancel ";
 }
 
 /// Wraps a path in single quotes for the shell: 'it'\''s here'.

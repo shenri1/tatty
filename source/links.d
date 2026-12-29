@@ -66,6 +66,38 @@ string findUrl(const ref Screen s, size_t index, int col, out int start, out int
     return null;
 }
 
+/// The host part of a file:// address: "" for file:///tmp, "pc" for
+/// file://pc/tmp. Null when it is not a file address.
+string fileHost(string url) pure nothrow @safe {
+    enum prefix = "file://";
+    if (url.length < prefix.length || url[0 .. prefix.length] != prefix)
+        return null;
+    auto rest = url[prefix.length .. $];
+    size_t slash = 0;
+    while (slash < rest.length && rest[slash] != '/')
+        slash++;
+    return rest[0 .. slash].length ? rest[0 .. slash] : "";
+}
+
+/// This computer's name, as file:// addresses and OSC 7 write it.
+string localHost() @trusted {
+    import core.sys.posix.unistd : gethostname;
+    char[256] buf = 0;
+    if (gethostname(buf.ptr, buf.length - 1) != 0)
+        return null;
+    size_t n = 0;
+    while (buf[n] != 0)
+        n++;
+    return buf[0 .. n].idup;
+}
+
+/// A file:// address from another computer (seen through SSH) would
+/// open a file with the same path on this one: refuse those.
+bool isLocal(string url, string host) pure nothrow @safe {
+    const h = fileHost(url);
+    return h is null || h == "" || h == "localhost" || h == host;
+}
+
 /// Whether `c` is one of the (ASCII) characters in `set`.
 private bool canFind(string set, dchar c) pure nothrow @safe @nogc {
     foreach (char e; set)
