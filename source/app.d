@@ -11,7 +11,7 @@ import mouse : Button, mouseReport, reportAlt, reportCtrl, reportShift;
 import parser : Parser;
 import pty : Pty;
 import reader : ShellReader;
-import renderer : Highlight, Overlay, Renderer, padding, scrollbar;
+import renderer : Highlight, Label, Overlay, Renderer, padding, scrollbar;
 import screen : MouseMode, Screen;
 import search : Search;
 import selection : SelectBy, Selection;
@@ -20,6 +20,7 @@ import std.algorithm : min, startsWith;
 import std.array : replace;
 import std.stdio : stderr;
 import std.string : fromStringz, toStringz;
+import hints : Hint, HintMatcher, defaultPatterns, labelHints;
 
 int fail(string where)
 {
@@ -73,6 +74,10 @@ struct App
     string unicodeHex;
     string preedit; // text the input method is composing
     string pendingPaste; // waiting for the user to confirm it
+    HintMatcher hintMatcher; // compiled once, at start
+    Hint[] hintList; // hints being shown, or empty
+    bool hintsOpenUrls; // open the chosen one (else copy it)
+    string hintTyped; // label letters typed so far
     string notice; // a short message in the bottom bar
 
     int run()
@@ -143,6 +148,7 @@ struct App
         SDL_SetCursor(textCursor);
         overlay.opacity = settings.backgroundOpacity;
         host = localHost();
+        hintMatcher = HintMatcher(defaultPatterns);
         SDL_StartTextInput(window);
 
         while (running)
@@ -409,6 +415,11 @@ struct App
                 onUnicodeKey(key);
                 return;
             }
+            if (hintList.length)
+            {
+                onHintKey(key);
+                return;
+            }
 
             // The terminal's own shortcuts.
             if (perform(lookup(defaultBindings, key, modsOf(mod))))
@@ -465,6 +476,87 @@ struct App
         case Command.copyLastOutput:
             copyLastOutput();
             return true;
+        case Command.openUrlHints:
+            startHints(true);
+            return true;
+        case Command.copyHints:
+            startHints(false);
+            return true;
+        }
+    }
+
+    void startHints(bool urls)
+    {
+        const top = screen.lineCount - screen.rows - overlay.scroll;
+        hintList = hintMatcher.find(screen, top, top + screen.rows - 1, urls);
+        if (hintList.length == 0)
+        {
+            showNotice(urls ? " No addresses on the screen " : " Nothing to pick on the screen ");
+            return;
+        }
+        labelHints(hintList);
+        hintsOpenUrls = urls;
+        hintTyped = null;
+        updateOverlay();
+    }
+
+    void closeHints()
+    {
+        hintList = null;
+        updateOverlay();
+    }
+
+    void onHintKey(uint key)
+    {
+        if (key == SDLK_ESCAPE)
+            closeHints();
+        else if (key == SDLK_BACKSPACE && hintTyped.length)
+        {
+            hintTyped = hintTyped[0 .. $ - 1];
+            updateOverlay();
+        }
+    }
+
+    /// Letters pick a label. A capital letter (Shift) types the text into
+    /// the terminal instead of copying it.
+    void onHintText(string text)
+    {
+        import std.ascii : isUpper, toLower;
+        bool insert;
+        foreach (char c; text)
+        {
+            insert = insert || isUpper(c);
+            hintTyped ~= toLower(c);
+        }
+        bool any;
+        foreach (ref h; hintList)
+        {
+            if (h.label == hintTyped)
+            {
+                const chosen = h;
+                closeHints();
+                useHint(chosen, insert);
+                return;
+            }
+            if (h.label.startsWith(hintTyped))
+                any = true;
+        }
+        if (!any)
+            closeHints();                      // a letter no label has
+        else
+            updateOverlay();
+    }
+
+    void useHint(const ref Hint h, bool insert)
+    {
+        if (insert)
+            paste(h.text, false);
+        else if (hintsOpenUrls)
+            openUrl(h.text);
+        else
+        {
+            SDL_SetClipboardText(h.text.toStringz);
+            showNotice(" Copied: " ~ h.text ~ " ");
         }
     }
 
@@ -547,6 +639,11 @@ struct App
 
             search.query ~= text.to!dstring;
             runSearch();
+            return;
+        }
+        if (hintList.length)
+        {
+            onHintText(text);
             return;
         }
         if (unicodeInput)
@@ -990,6 +1087,16 @@ struct App
             overlay.highlights ~= selection.range(screen, settings.theme.selection);
         if (hovering)
             overlay.highlights ~= hover;
+        overlay.labels = null;
+        foreach (ref h; hintList)
+            if (h.label.length && h.label.startsWith(hintTyped))
+            {
+                overlay.highlights ~= Highlight(h.startId, h.startCol, h.endId,
+                                                h.endCol, false, 0, true);
+                overlay.labels ~= Label(h.startId, h.startCol,
+                                        h.label[hintTyped.length .. $]);
+            }
+
         // One bar at a time: a question first, then the search, then notices.
         if (pendingPaste !is null)
             overlay.bar = pasteQuestion(pendingPaste);

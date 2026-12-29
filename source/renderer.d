@@ -159,6 +159,13 @@ struct Highlight
     }
 }
 
+struct Label
+{
+    ulong id;
+    int col;
+    string text;
+}
+
 struct Overlay
 {
     uint version_;
@@ -166,6 +173,7 @@ struct Overlay
     Highlight[] highlights;
     string bar; // a text bar at the bottom (search), or null
     string preedit; // text being composed by an input method
+    Label[] labels; // drawn over the text (hints)
     float dim = 0; // darken the whole window (0 = not at all)
     float opacity = 1; // background opacity (1 = solid)
 }
@@ -581,6 +589,13 @@ struct Renderer
         if (cursorRow >= 0)
             drawCursor(s, f, padding + s.x * f.width, padding + cursorRow * f.height, focused);
         drawPreedit(s, f, cursorRow, o);
+        foreach (ref l; o.labels)
+        {
+            const index = s.indexOf(l.id);
+            const r = index - cast(long) topIndex;
+            if (index >= 0 && r >= 0 && r < s.rows)
+                drawText(s, f, l.text, l.col, cast(int) r, s.defaultBg, s.palette[3], false);
+        }
         drawBar(s, f, o);
         const sb = scrollbar(s, scroll, widthPx, heightPx);
         if (sb.visible)
