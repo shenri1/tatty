@@ -21,6 +21,11 @@ import std.array : replace;
 import std.stdio : stderr;
 import std.string : fromStringz, toStringz;
 
+int fail(string where) {
+    stderr.writeln(where, ": ", SDL_GetError().fromStringz);
+    return 1;
+}
+
 int main() {
     App app;
     return app.run();

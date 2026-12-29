@@ -24,7 +24,6 @@ final class ShellReader {
     private bool ended;
     private shared bool wakeSent;
     private Thread thread;
-    private bool ended;          // the shell has exited
     private bool stopping;       // stop() was called
     private int[2] wakePipe;     // a byte written here ends the poll
 

@@ -60,7 +60,7 @@ struct Font {
         const name = escapeFamily(family) ~":spacing=mono";
         string[4] ids;      // file and index, to spot repeated fonts
         foreach (i, style; styles) {
-            auto match = tatty_fc_match(pattern.toStringz);
+            auto match = tatty_fc_match((name ~ style).fromStringz);
             if (match is null)
                 return false;
             scope (exit) FcPatternDestroy(match);

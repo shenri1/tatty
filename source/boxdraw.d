@@ -173,26 +173,24 @@ private struct Canvas {
         return weight == 3 ? t + t / 2 + 1 : thickness(weight) / 2;
     }
 
-    int horizontal(int weight, int x0, int x1) {
+    void horizontal(int weight, int x0, int x1) {
         const cy = h / 2;
         if (weight == 3) {
             fill(x0, cy - half(3), x1, cy + half(3));
             return;
         }
         const th = thickness(weight);
-        fill(cx - half(3), y0, cx + half(3), y1);
-        return;
+        fill(x0, cy - th / 2, x1, cy - th / 2 + th);
     }
-
-    int vertical(int weight, int y0, int y1){
+    
+    void vertical(int weight, int y0, int y1) {
         const cx = w / 2;
         if (weight == 3) {
-            fill(x0, cy - half(3), x1, cy + half(3));
+            fill(cx - half(3), y0, cx + half(3), y1);
             return;
         }
         const th = thickness(weight);
-        fill(cx - half(3), y0, cx + half(3), y1);
-        return;
+        fill(cx - th / 2, y0, cx - th / 2 + th, y1);
     }
 
     void arc(dchar ch){
