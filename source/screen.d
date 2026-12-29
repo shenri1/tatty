@@ -5,7 +5,7 @@ module screen;
 import parser : Action, Kind, Parser;
 import std.conv : text, to;
 import width : charWidth;
-import setting : Theme;
+import settings : Theme;
 
 struct Color {
     uint value;
@@ -68,9 +68,22 @@ struct Cell {
     bool has(Attr a) const pure nothrow @safe @nogc { return (attrs & a) != 0; }
 }
 
+/// What the shell said about a line (OSC 133, "shell integration")
+enum Mark : ubyte { none, prompt }
+
+/// Where the output of the last command is, as line ids and columns
+struct OutputRange {
+    ulong startId, endId;
+    int startCol, endCol;
+}
+
+/// One row of text. Lines in the history drop their trailing blanks to
+/// save memory, so `cells` may be shorter than the screen is wide
 struct Line {
     Cell[] cells;
     bool wrapped;
+    Mark mark;
+    short status = -1;
 }
 
 enum CursorShape : ubyte { block, underline, bar }
@@ -140,6 +153,15 @@ struct Screen {
     string clipboardText;
     bool clipboardPending, clipboardPrimary;
 
+    // Shell integration (OSC 133).
+    OutputRange lastOutput;      // the output of the last finished command
+    bool haveLastOutput;
+    bool commandFinished;        // a command just ended; the app resets it
+    private ulong promptId;      // line of the latest prompt
+    private bool havePrompt, running;
+    private ulong outputStartId;
+    private int outputStartCol;
+    
     int cellWidth, cellHeight;
 
     bool[] dirty;
@@ -307,8 +329,6 @@ struct Screen {
     }
 
     private void reflow(int newCols, int newRows, ref int cx, ref int cy) pure nothrow @safe {
-    // 1. All main lines, oldest first, without the empty ones below
-     //    the cursor (they come back as blank rows anyway).
      Line[] all;
      foreach (i; 0 .. historyCount)
          all ~= history[(historyStart + i) % history.length];
@@ -322,15 +342,20 @@ struct Screen {
      all ~= mainGrid[0 .. last + 1];
      const cursorLine = cast(int) historyCount + cy;
 
-     // 2. Glue wrapped lines together, noting where the cursor falls.
      Cell[][] logical;
+     Line[] heads;
      size_t cursorLogical, cursorOffset;
      Cell[] current;
+     bool fresh = true;           // the next line starts a logical line
      foreach (i, ref line; all) {
-         if (i == cursorLine) {
-             cursorLogical = logical.length;
-             cursorOffset = current.length + cx;
-         }
+        if (fresh) {
+            heads ~= line;
+            fresh = false;
+        }
+        if (i == cursorLine) {
+            cursorLogical = logical.length;
+            cursorOffset = current.length + cx;
+        }
          if (line.wrapped) {
              // A wrapped line was full: pad it back to the old width.
              current ~= line.cells;
@@ -340,12 +365,14 @@ struct Screen {
              current ~= trimmed(line.cells);
              logical ~= current;
              current = null;
+             fresh = true;
          }
      }
      if (current.length)
          logical ~= current;
      if (logical.length <= cursorLogical)
          logical.length = cursorLogical + 1;
+     heads.length = logical.length;
 
      // 3. Cut each one again at the new width.
      Line[] lines;
@@ -357,13 +384,16 @@ struct Screen {
              auto row = new Cell[newCols];
              size_t n = 0;
              while (n < newCols && pos < cells.length) {
-                 // A wide character that would be cut in half moves
-                 // to the next line.
-                 if (cells[pos].has(Attr.wide) && n == newCols - 1 && newCols > 1)
-                     break;
-                 row[n++] = cells[pos++];
+                if (cells[pos].has(Attr.wide) && n == newCols - 1 && newCols > 1)
+                    break;
+                row[n++] = cells[pos++];
              }
-             lines ~= Line(row, pos < cells.length);
+                auto piece = Line(row, pos < cells.length);
+                if (lines.length == startLine) {
+                    piece.mark = heads[li].mark;
+                    piece.status = heads[li].status;
+                }
+             lines ~= piece;
          }
          while (pos < cells.length);
 
@@ -407,6 +437,8 @@ struct Screen {
         auto slot = &history[(historyStart + historyCount) % history.length];
         slot.cells = trimmed(line.cells).dup;
         slot.wrapped = line.wrapped;
+        slot.mark = line.mark;
+        slot.status = line.status;
         historyCount++;
         if (count)
             pushedLines++;
@@ -635,6 +667,7 @@ struct Screen {
         foreach (r; r0 .. r1) {
             grid[r].cells[] = blank();
             grid[r].wrapped = false;
+            grid[r].mark = Mark.none;
             touch(r);
         }
         pendingWrap = false;
@@ -1171,7 +1204,8 @@ struct Screen {
                 break;
             case 110: defaultFg = theme.foreground; allDirty = true; break;
             case 111: defaultBg = theme.background; allDirty = true; break;
-            case 112: cursorColor = themeCursor; break;
+            case 112: cursorColor = theme.cursor; break;
+            case 133: shellMark(rest); break;
             default:  break;
             }
     }
@@ -1226,6 +1260,69 @@ struct Screen {
             pen.link = cast(uint) links.length;
             linkIds[links[$ - 1]] = pen.link;
         }
+    }
+
+    private void shellMark(const(char)[] rest) pure @safe {
+        if (altScreen || rest.length == 0)
+            return;
+        switch (rest[0]) {
+            case 'A':
+                grid[y].mark = Mark.prompt;
+                grid[y].status = -1;
+                promptId = idOf(historySize + y);
+                havePrompt = true;
+                running = false;
+                touch(y);
+                break;
+            case 'C':
+                outputStartId = idOf(historySize + y);
+                outputStartCol = x;
+                running = true;
+                break;
+            case 'D':
+                // Without C no command ran (an empty Enter): nothing to note.
+                if (!running)
+                    break;
+                running = false;
+                short status = -1;
+                if (rest.length > 2 && rest[1] == ';') {
+                    try {
+                        auto code = splitOn(rest[2 .. $], ';')[0].to!int;
+                        status = cast(short)(code < 0 || code > 255 ? 255 : code);
+                    }
+                    catch (Exception) {}
+                }
+                const index = havePrompt ? indexOf(promptId) : -1;
+                if (index >= 0) {
+                    lineRef(index).status = status;
+                    allDirty = true;           // the prompt may be anywhere
+                }
+                lastOutput = OutputRange(outputStartId, idOf(historySize + y),
+                                         outputStartCol, x);
+                haveLastOutput = true;
+                commandFinished = true;
+                break;
+            default:
+                break;
+        }
+    }
+
+    /// Like lineAt, but the line can be changed.
+    private ref Line lineRef(size_t index) return pure nothrow @safe @nogc {
+        const h = historySize;
+        if (index < h)
+            return history[(historyStart + index) % history.length];
+        return grid[index - h];
+    }
+
+    /// The index of the nearest prompt line before (`step` = -1) or after
+    /// (+1) line `from`, or -1.
+    long findPrompt(size_t from, int step) const pure nothrow @safe @nogc {
+        long i = cast(long) from + step;
+        for (; i >= 0 && i < cast(long) lineCount; i += step)
+            if (lineAt(cast(size_t) i).mark == Mark.prompt)
+                return i;
+        return -1;
     }
 
     private void oscClipboard(const(char)[] rest) pure @safe {

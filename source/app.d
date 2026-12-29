@@ -396,7 +396,56 @@ struct App {
             case Command.scrollPageDown: return historyScroll(1 - screen.rows);
             case Command.scrollToTop:    return historyScroll(int.max / 2);
             case Command.scrollToBottom: return historyScroll(-int.max / 2);
+            case Command.previousPrompt: return jumpToPrompt(-1);
+            case Command.nextPrompt:     return jumpToPrompt(+1);
+            case Command.copyLastOutput: copyLastOutput(); return true;
         }
+    }
+
+    /// Scrolls so the previous or next prompt is the top row.
+    bool jumpToPrompt(int step) {
+        if (screen.altScreen)
+            return false;
+        const top = screen.lineCount - screen.rows - overlay.scroll;
+        const found = screen.findPrompt(top, step);
+        if (found < 0) {
+            if (step > 0)
+                scrollBy(-overlay.scroll);     // no more prompts: the end
+            return true;
+        }
+        const wanted = cast(long) screen.lineCount - screen.rows - found;
+        scrollBy(cast(int)(wanted - overlay.scroll));
+        return true;
+    }
+
+    void copyLastOutput() {
+        if (!screen.haveLastOutput) {
+            showNotice(" No command output yet (is the shell integration loaded?) ");
+            return;
+        }
+        const r = screen.lastOutput;
+        const first = screen.indexOf(r.startId), last = screen.indexOf(r.endId);
+        if (first < 0 || last < 0) {
+            showNotice(" The last output already left the history ");
+            return;
+        }
+        // The end is exclusive: the cursor stood after the last character.
+        long endIndex = last;
+        int endCol = r.endCol - 1;
+        if (endCol < 0) {
+            endIndex--;
+            endCol = screen.cols - 1;
+        }
+        if (endIndex < first || (endIndex == first && endCol < r.startCol)) {
+            showNotice(" The last command printed nothing ");
+            return;
+        }
+        Selection range;
+        range.start(screen, first, r.startCol, SelectBy.chars, false);
+        range.extend(screen, cast(size_t) endIndex, endCol);
+        const text = range.text(screen);
+        SDL_SetClipboardText(text.toStringz);
+        showNotice(" Copied the output of the last command ");
     }
 
     bool historyScroll(int lines) {

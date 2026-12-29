@@ -11,7 +11,7 @@ module renderer;
 
 import cdeps;
 import font : Face, Font;
-import screen : Attr, Cell, CursorShape, Screen, Underline;
+import screen : Attr, Cell, CursorShape, Mark, Screen, Underline;
 import std.math : PI, abs, sin;
 import std.stdio : stderr;
 import std.string : toUpper;
@@ -557,6 +557,15 @@ struct Renderer {
         const clear = s.reverseVideo ? s.defaultFg : s.defaultBg;
         const w = f.width, h = f.height, t = f.lineThickness;
         const py = padding + r * h;
+
+        // A prompt line gets a small bar in the left margin: green when
+        // its command succeeded, red when it failed, gray while unknown.
+        const line = &s.lineAt(index);
+        if (line.mark == Mark.prompt) {
+            const color = line.status == 0 ? s.palette[2]
+                        : line.status > 0 ? s.palette[1] : s.palette[8];
+            rect(row.backgrounds, 1, py, padding / 2, h, color, f);
+        }
 
         foreach (x; 0 .. s.cols) {
             const c = s.cellAt(index, x);

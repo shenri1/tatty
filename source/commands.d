@@ -12,6 +12,7 @@ enum Command {
     copy, paste, pastePrimary,
     search, unicodeInput,
     scrollPageUp, scrollPageDown, scrollToTop, scrollToBottom,
+    previousPrompt, nextPrompt, copyLastOutput,
 }
 
 /// Modifier keys as our own bits, independent of left and right.
@@ -45,6 +46,9 @@ immutable Binding[] defaultBindings = [
     Binding(SDLK_PAGEDOWN, Mods.shift, Command.scrollPageDown),
     Binding(SDLK_HOME, Mods.shift, Command.scrollToTop),
     Binding(SDLK_END, Mods.shift, Command.scrollToBottom),
+    Binding('z', cs, Command.previousPrompt),
+    Binding('x', cs, Command.nextPrompt),
+    Binding('g', cs, Command.copyLastOutput),
 ];
 
 /// The command bound to this key with exactly these modifiers.
