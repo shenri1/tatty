@@ -8,11 +8,13 @@ import core.stdc.locale : LC_CTYPE, setlocale;
 
 private extern (C) int wcwidth(dchar c) pure nothrow @nogc @trusted;
 
-shared static this() {
+shared static this()
+{
     setlocale(LC_CTYPE, "C.UTF-8");
 }
 
-int charWidth(dchar c) pure nothrow @nogc @safe {
+int charWidth(dchar c) pure nothrow @nogc @safe
+{
     if (c >= 0x20 && c < 0x7F)
         return 1;
     const w = wcwidth(c);
