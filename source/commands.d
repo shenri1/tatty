@@ -24,6 +24,7 @@ enum Command
     copyLastOutput,
     openUrlHints,
     copyHints,
+    newWindow,
 }
 
 /// Modifier keys as our own bits, independent of left and right.
@@ -73,6 +74,7 @@ immutable Binding[] defaultBindings = [
     Binding('g', cs, Command.copyLastOutput),
     Binding('e', cs, Command.openUrlHints),
     Binding('h', cs, Command.copyHints),
+    Binding('n', cs, Command.newWindow),
 ];
 
 /// The command bound to this key with exactly these modifiers.

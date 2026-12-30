@@ -3,6 +3,7 @@
 module app;
 
 import cdeps;
+import cli : Options, parseArgs, usage, versionString;
 import commands : Command, defaultBindings, lookup, modsOf;
 import font : Font;
 import keyboard : KeyEvent, encodeKey, keysReplaceText;
@@ -28,16 +29,36 @@ int fail(string where)
     return 1;
 }
 
-int main()
+int main(string[] args)
 {
+    import std.stdio : write, writeln;
     App app;
+    app.options = parseArgs(args);
+    if (app.options.error.length)
+    {
+        stderr.writeln("tatty: ", app.options.error);
+        stderr.write(usage);
+        return 2;
+    }
+    if (app.options.help)
+    {
+        write(usage);
+        return 0;
+    }
+    if (app.options.showVersion)
+    {
+        writeln("tatty ", versionString);
+        return 0;
+    }
     return app.run();
 }
+
 
 /// All the state of the running terminal. A struct with methods instead
 /// of one long `main`: each kind of event gets a method of its own.
 struct App
 {
+    Options options;               // from the command line
     Settings settings; // fixed values for now; a file in stage 4
     string host; // this computer's name, for file:// links
     SDL_Window* window;
@@ -132,7 +153,7 @@ struct App
         screen.cellWidth = font.width;
         screen.cellHeight = font.height;
 
-        if (!shell.spawn(cols, rows))
+        if (!shell.spawn(cols, rows, options.directory, options.command))
         {
             stderr.writeln("could not create the pseudo-terminal");
             return 1;
@@ -482,7 +503,38 @@ struct App
         case Command.copyHints:
             startHints(false);
             return true;
+        case Command.newWindow:
+            newWindow();
+            return true;
         }
+    }
+
+    void newWindow()
+    {
+        import std.file : thisExePath;
+        string dir = shell.foregroundDirectory();
+        if (dir is null && screen.cwd.length && isLocal("file://" ~ screen.cwdHost ~ "/", host))
+            dir = screen.cwd;
+
+        string exe;
+        try
+            exe = thisExePath();
+        catch (Exception)
+            exe = "tatty";                     // then the PATH must find it
+        // Rebuilt while running: Linux then says "/path/tatty (deleted)".
+        // The new file is at the same path, and that is the one we want.
+        enum deleted = " (deleted)";
+        if (exe.length > deleted.length && exe[$ - deleted.length .. $] == deleted)
+            exe = exe[0 .. $ - deleted.length];
+        string[] args = [exe];
+        if (dir.length)
+            args ~= ["--directory", dir];
+        const(char)*[] argv;
+        foreach (a; args)
+            argv ~= a.toStringz;
+        argv ~= null;
+        if (!tatty_spawn_detached(exe.toStringz, cast(char**) argv.ptr))
+            showNotice(" Could not open a new window ");
     }
 
     void startHints(bool urls)

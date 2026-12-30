@@ -9,8 +9,9 @@ struct Pty
     private const(ubyte)[] pending; // bytes that did not fit in a write yet
 
     /// Creates the terminal pair and runs the user's shell in the child.
-    bool spawn(int cols, int rows)
+    bool spawn(int cols, int rows, string directory = null, const(string)[] command = null)
     {
+        import std.string : toStringz;
 
         // Set before the fork: the child inherits these variables.
         setenv("TERM", "xterm-256color", 1);
@@ -21,6 +22,13 @@ struct Pty
         if (shell is null)
             shell = "/bin/sh";
 
+        const(char)* dir = directory.length ? directory.toStringz : null;
+        const(char)*[] argv;
+
+        foreach (a; command)
+            argv ~= a.toStringz;
+        argv ~= null;
+        
         winsize size;
         size.ws_col = cast(ushort) cols;
         size.ws_row = cast(ushort) rows;
@@ -31,9 +39,13 @@ struct Pty
 
         if (pid == 0)
         { // we are in the child process
-
             tatty_reset_signals();
-            execlp(shell, shell, cast(char*) null);
+            if (dir !is null)
+                chdir(dir);         // if it fails, stay where we are
+            if (argv.length > 1)
+                execvp(argv[0], cast(char**) argv.ptr);
+            else
+                execlp(shell, shell, cast(char*) null);
             _exit(127); // only reached if exec fails
         }
 
@@ -41,6 +53,17 @@ struct Pty
         fcntl(fd, F_SETFD, FD_CLOEXEC);
         fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
         return true;
+    }
+
+    string foregroundDirectory()
+    {
+        import core.sys.posix.unistd : readlink, tcgetpgrp;
+        import std.conv : text;
+        const group = tcgetpgrp(fd);
+        const path = text("/proc/", group > 0 ? group : pid, "/cwd\0");
+        char[4096] buf;
+        const n = readlink(path.ptr, buf.ptr, buf.length);
+        return n > 0 ? buf[0 .. n].idup : null;
     }
 
     int handle() const pure nothrow @safe @nogc

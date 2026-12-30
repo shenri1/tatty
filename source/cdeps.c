@@ -49,6 +49,7 @@ enum {
 #include <pty.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -154,3 +155,36 @@ enum {
   MOD_GUI = SDL_KMOD_GUI,
   WINDOW_TRANSPARENT = SDL_WINDOW_TRANSPARENT,
 };
+
+extern char **environ;
+
+static inline int tatty_spawn_detached(const char *path, char *const argv[]) {
+  size_t n = 0;
+  while (environ[n] != NULL)
+    n++;
+  char **env = malloc((n + 1) * sizeof(char *));
+  if (env == NULL)
+    return 0;
+  size_t k = 0;
+  for (size_t i = 0; i < n; i++)
+    if (strncmp(environ[i], "XDG_ACTIVATION_TOKEN=", 21) != 0 &&
+        strncmp(environ[i], "DESKTOP_STARTUP_ID=", 19) != 0)
+      env[k++] = environ[i];
+  env[k] = NULL;
+
+  pid_t child = fork();
+  if (child == 0) {
+    setsid(); // a session of its own
+    if (fork() == 0) {
+      tatty_reset_signals();
+      execve(path, argv, env);
+    }
+    _exit(0);
+  }
+  free(env);
+  if (child < 0)
+    return 0;
+  int status;
+  waitpid(child, &status, 0);
+  return 1;
+}

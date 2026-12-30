@@ -214,6 +214,7 @@ struct Screen
     bool bell;
     string response;
     string cwd;
+    string cwdHost;
 
     string clipboardText;
     bool clipboardPending, clipboardPrimary;
@@ -1575,7 +1576,7 @@ struct Screen
             allDirty = true;
             break;
         case 7: // working directory
-            cwd = pathFromUrl(rest);
+            cwd = pathFromUrl(rest, cwdHost);
             break;
         case 8: // hyperlink: 8;params;URI
             oscLink(rest);
@@ -1800,10 +1801,9 @@ private int toIndex(const(char)[] s) pure nothrow @safe
         return -1;
 }
 
-private string pathFromUrl(const(char)[] url) pure @safe
+private string pathFromUrl(const(char)[] url, out string host) pure @safe
 {
     import std.uri : decode;
-
     enum prefix = "file://";
     if (url.length < prefix.length || url[0 .. prefix.length] != prefix)
         return null;
@@ -1811,6 +1811,7 @@ private string pathFromUrl(const(char)[] url) pure @safe
     size_t slash = 0;
     while (slash < rest.length && rest[slash] != '/')
         slash++;
+    host  = rest[0 ..  slash].idup;
     try
         return decode(rest[slash .. $].idup);
     catch (Exception)
