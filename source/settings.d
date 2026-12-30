@@ -36,6 +36,9 @@ struct Settings
     float unfocusedDim = 0.12f;
     bool confirmMultilinePaste = true;
     Ligatures ligatures = Ligatures.notUnderCursor;
+    bool notifications = true;           // programs may show desktop notifications
+    int notifyCommandSeconds = 10;       // without focus: tell when a command this
+                                         // long ends (needs the shell integration)
 
     /// Points to pixels. A point is 1/72 inch and the desktop counts
     /// 96 pixels per inch at 100% scale: 12 pt is 16 px.

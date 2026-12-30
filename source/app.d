@@ -6,9 +6,11 @@ import cdeps;
 import cli : Options, parseArgs, usage, versionString;
 import commands : Command, defaultBindings, lookup, modsOf;
 import font : Font;
+import hints : Hint, HintMatcher, defaultPatterns, labelHints;
 import keyboard : KeyEvent, encodeKey, keysReplaceText;
 import links : findUrl, isLocal, localHost;
 import mouse : Button, mouseReport, reportAlt, reportCtrl, reportShift;
+import notifier : Notifier;
 import parser : Parser;
 import pty : Pty;
 import reader : ShellReader;
@@ -21,7 +23,6 @@ import std.algorithm : min, startsWith;
 import std.array : replace;
 import std.stdio : stderr;
 import std.string : fromStringz, toStringz;
-import hints : Hint, HintMatcher, defaultPatterns, labelHints;
 
 int fail(string where)
 {
@@ -100,6 +101,9 @@ struct App
     bool hintsOpenUrls; // open the chosen one (else copy it)
     string hintTyped; // label letters typed so far
     string notice; // a short message in the bottom bar
+
+    Notifier notifier;
+    ulong commandStart;            // when the running command started (ms)
 
     int run()
     {
@@ -286,6 +290,7 @@ struct App
                 SDL_FlashWindow(window, SDL_FLASH_BRIEFLY);
             screen.bell = false;
         }
+        sendNotifications();
         if (screen.clipboardPending)
         {
             const text = screen.clipboardText.toStringz;
@@ -296,6 +301,43 @@ struct App
             screen.clipboardPending = false;
             screen.clipboardText = null;
         }
+    }
+
+    /// Notifications asked for by programs, and the end of long commands
+    /// while the window has no focus.
+    void sendNotifications()
+    {
+        const now = SDL_GetTicks();
+        if (screen.commandStarted)
+        {
+            commandStart = now;
+            screen.commandStarted = false;
+        }
+        if (screen.commandFinished)
+        {
+            screen.commandFinished = false;
+            const seconds = (now - commandStart) / 1000;
+            if (!focused && commandStart && settings.notifyCommandSeconds > 0
+                && seconds >= settings.notifyCommandSeconds)
+            {
+                import std.conv : text;
+                const st = screen.lastExitStatus;
+                notify("Command finished", st == 0 ? text("Succeeded after ", seconds, " s")
+                     : st > 0 ? text("Failed (status ", st, ") after ", seconds, " s")
+                     : text("Ended after ", seconds, " s"), 1);
+            }
+        }
+        foreach (ref n; screen.notifications)
+            if (!(n.onlyUnfocused && focused))
+                notify(n.title, n.body, n.urgency);
+        screen.notifications = null;
+    }
+
+    /// Shows a desktop notification, unless the settings turn them off.
+    void notify(string title, string body, ubyte urgency)
+    {
+        if (settings.notifications)
+            notifier.send(title, body, urgency, SDL_GetTicks());
     }
 
     void handle(ref SDL_Event event)

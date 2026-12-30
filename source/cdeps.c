@@ -188,3 +188,72 @@ static inline int tatty_spawn_detached(const char *path, char *const argv[]) {
   waitpid(child, &status, 0);
   return 1;
 }
+
+#include <dbus/dbus.h>
+
+static inline DBusConnection *tatty_session_bus(void) {
+  DBusError error;
+  dbus_error_init(&error);
+  DBusConnection *bus = dbus_bus_get(DBUS_BUS_SESSION, &error);
+  if (dbus_error_is_set(&error)) {
+    dbus_error_free(&error);
+    return NULL;
+  }
+  dbus_connection_set_exit_on_disconnect(bus, FALSE);
+  return bus;
+}
+
+static inline int tatty_notify(DBusConnection *bus, const char *app,
+                               const char *entry, const char *title,
+                               const char *body, unsigned char urgency) {
+  DBusMessage *m = dbus_message_new_method_call(
+      "org.freedesktop.Notifications", "/org/freedesktop/Notifications",
+      "org.freedesktop.Notifications", "Notify");
+  if (m == NULL)
+    return 0;
+  dbus_message_set_no_reply(m, TRUE);
+
+  DBusMessageIter args, array, entryIter, variant;
+  dbus_uint32_t replaces = 0;
+  dbus_int32_t timeout = -1; // the service decides
+  const char *icon = entry;
+  dbus_message_iter_init_append(m, &args);
+  dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, &app);
+  dbus_message_iter_append_basic(&args, DBUS_TYPE_UINT32, &replaces);
+  dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, &icon);
+  dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, &title);
+  dbus_message_iter_append_basic(&args, DBUS_TYPE_STRING, &body);
+
+  // No buttons ("actions").
+  dbus_message_iter_open_container(&args, DBUS_TYPE_ARRAY, "s", &array);
+  dbus_message_iter_close_container(&args, &array);
+
+  // Hints: which .desktop file we are, and how urgent this is.
+  const char *key = "desktop-entry";
+  dbus_message_iter_open_container(&args, DBUS_TYPE_ARRAY, "{sv}", &array);
+  dbus_message_iter_open_container(&array, DBUS_TYPE_DICT_ENTRY, NULL,
+                                   &entryIter);
+  dbus_message_iter_append_basic(&entryIter, DBUS_TYPE_STRING, &key);
+  dbus_message_iter_open_container(&entryIter, DBUS_TYPE_VARIANT, "s",
+                                   &variant);
+  dbus_message_iter_append_basic(&variant, DBUS_TYPE_STRING, &entry);
+  dbus_message_iter_close_container(&entryIter, &variant);
+  dbus_message_iter_close_container(&array, &entryIter);
+  key = "urgency";
+  dbus_message_iter_open_container(&array, DBUS_TYPE_DICT_ENTRY, NULL,
+                                   &entryIter);
+  dbus_message_iter_append_basic(&entryIter, DBUS_TYPE_STRING, &key);
+  dbus_message_iter_open_container(&entryIter, DBUS_TYPE_VARIANT, "y",
+                                   &variant);
+  dbus_message_iter_append_basic(&variant, DBUS_TYPE_BYTE, &urgency);
+  dbus_message_iter_close_container(&entryIter, &variant);
+  dbus_message_iter_close_container(&array, &entryIter);
+  dbus_message_iter_close_container(&args, &array);
+
+  dbus_message_iter_append_basic(&args, DBUS_TYPE_INT32, &timeout);
+
+  int ok = dbus_connection_send(bus, m, NULL);
+  dbus_connection_flush(bus);
+  dbus_message_unref(m);
+  return ok;
+}

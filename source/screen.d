@@ -118,6 +118,14 @@ enum Mark : ubyte
     prompt
 }
 
+/// A desktop notification a program asked for.
+struct Notification
+{
+    string title, body;
+    ubyte urgency = 1;           // 0 low, 1 normal, 2 critical
+    bool onlyUnfocused;          // only when the window has no focus
+}
+
 /// Where the output of the last command is, as line ids and columns
 struct OutputRange
 {
@@ -223,6 +231,10 @@ struct Screen
     OutputRange lastOutput; // the output of the last finished command
     bool haveLastOutput;
     bool commandFinished; // a command just ended; the app resets it
+    bool commandStarted;         // a command just started; the app resets it
+    short lastExitStatus = -1;   // of the command that ended last
+    Notification[] notifications;  // waiting to be sent by the app
+    private Notification[string] partialNotifications;  // OSC 99 in pieces
     private ulong promptId; // line of the latest prompt
     private bool havePrompt, running;
     private ulong outputStartId;
@@ -1581,6 +1593,12 @@ struct Screen
         case 8: // hyperlink: 8;params;URI
             oscLink(rest);
             break;
+        case 9:
+            // ConEmu uses "9;N;..." for other things (9;4 is a
+            // progress bar, sent by systemd among others): skip those.
+            if (!isConEmuCommand(rest))
+                notify(Notification(null, rest.idup));
+            break;
         case 10, 11, 12: // text, background, cursor
             oscDynamicColor(number, rest);
             allDirty = true;
@@ -1611,6 +1629,20 @@ struct Screen
             break;
         case 112:
             cursorColor = theme.cursor;
+            break;
+        case 777:
+        {
+            auto parts = splitOn(rest, ';');
+            if (parts.length >= 2 && parts[0] == "notify")
+            {
+                import std.array : join;
+                notify(Notification(parts[1].idup,
+                                    parts.length > 2 ? parts[2 .. $].join(";").idup : null));
+            }
+            break;
+        }
+        case 99:
+            oscNotification(rest);
             break;
         case 133:
             shellMark(rest);
@@ -1698,6 +1730,7 @@ struct Screen
             outputStartId = idOf(historySize + y);
             outputStartCol = x;
             running = true;
+            commandStarted = true;
             break;
         case 'D':
             // Without C no command ran (an empty Enter): nothing to note.
@@ -1722,6 +1755,7 @@ struct Screen
                 lineRef(index).status = status;
                 allDirty = true; // the prompt may be anywhere
             }
+            lastExitStatus = status;
             lastOutput = OutputRange(outputStartId, idOf(historySize + y), outputStartCol, x);
             haveLastOutput = true;
             commandFinished = true;
@@ -1731,6 +1765,74 @@ struct Screen
         }
     }
 
+    /// Queues a notification, cleaned up: control characters could do
+    /// odd things in the notification service, and huge texts are cut.
+    private void notify(Notification n) pure @safe
+    {
+        n.title = cleanText(n.title, 200);
+        n.body = cleanText(n.body, 1000);
+        if ((n.title.length || n.body.length) && notifications.length < 16)
+            notifications ~= n;
+    }
+
+    private void oscNotification(const(char)[] rest) pure @safe
+    {
+        size_t semi = 0;
+        while (semi < rest.length && rest[semi] != ';')
+            semi++;
+        const meta = rest[0 .. semi];
+        const(char)[] payload = semi < rest.length ? rest[semi + 1 .. $] : "";
+
+        string id = "0", part = "title";
+        bool done = true, base64;
+        Notification extra;
+        foreach (kv; splitOn(meta, ':'))
+        {
+            if (kv.length < 2 || kv[1] != '=')
+                continue;
+            const v = kv[2 .. $];
+            switch (kv[0])
+            {
+                case 'i': id = v.idup; break;
+                case 'd': done = v != "0"; break;
+                case 'p': part = v.idup; break;
+                case 'e': base64 = v == "1"; break;
+                case 'o': extra.onlyUnfocused = v != "always"; break;
+                case 'u': extra.urgency = v == "0" ? 0 : v == "2" ? 2 : 1; break;
+                default: break;
+            }
+        }
+        if (part != "title" && part != "body")
+            return;                    // queries and other parts: not supported
+        if (base64)
+        {
+            import std.base64 : Base64;
+            try
+                payload = cast(const(char)[]) Base64.decode(payload);
+            catch (Exception)
+                return;
+        }
+        if (partialNotifications.length > 8 && id !in partialNotifications)
+            return;                    // too many unfinished ones
+        auto n = id in partialNotifications ? partialNotifications[id] : extra;
+        if (meta.length)
+        {
+            n.urgency = extra.urgency;
+            n.onlyUnfocused = extra.onlyUnfocused;
+        }
+        if (part == "title")
+            n.title ~= payload.idup;
+        else
+            n.body ~= payload.idup;
+        if (done)
+        {
+            partialNotifications.remove(id);
+            notify(n);
+        }
+        else
+            partialNotifications[id] = n;
+    }
+    
     /// Like lineAt, but the line can be changed.
     private ref Line lineRef(size_t index) return pure nothrow @safe @nogc
     {
@@ -1816,6 +1918,35 @@ private string pathFromUrl(const(char)[] url, out string host) pure @safe
         return decode(rest[slash .. $].idup);
     catch (Exception)
         return null;
+}
+
+/// "4;1;50" (a number, then ';'): ConEmu's commands, not a message.
+private bool isConEmuCommand(const(char)[] s) pure nothrow @safe @nogc
+{
+    size_t i = 0;
+    while (i < s.length && s[i] >= '0' && s[i] <= '9')
+        i++;
+    return i > 0 && (i == s.length || s[i] == ';');
+}
+
+/// Without control characters and at most `max` characters long.
+private string cleanText(string s, size_t max) pure @safe
+{
+    import std.utf : byDchar;
+    string r;
+    size_t n;
+    foreach (dchar c; s.byDchar)
+    {
+        if (c < 0x20 || c == 0x7F || (c >= 0x80 && c < 0xA0))
+            c = ' ';
+        if (++n > max)
+        {
+            r ~= "…";
+            break;
+        }
+        r ~= c;
+    }
+    return r;
 }
 
 /// The format terminals use to answer color questions: rgb:RRRR/GGGG/BBBB.
